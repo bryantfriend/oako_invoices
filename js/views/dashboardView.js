@@ -40,6 +40,8 @@ import sessionDataStore from "../services/sessionDataStore.js";
 import { invoiceService } from "../services/invoiceService.js";
 import { renderFinancialIntelligencePanel, attachFinancialIntelligencePanel } from "../components/financialIntelligencePanel.js";
 import { startInvoicePreparationProgress, stopInvoicePreparationProgress } from "../components/invoicePreparationProgress.js";
+import { isWorkingOrdersPilot } from "../core/workingOrders.js";
+import { renderWorkingOrders } from "./workingOrdersView.js";
 
 // Global chart registry to prevent "broken" graphs
 const ORDERS_TABLE_PAGE_SIZE = 120;
@@ -166,6 +168,11 @@ export const renderDashboard = async (params, routeContext) => {
     layoutView.updateTitle(t("sidebar_orders"));
 
     const container = document.getElementById('page-container');
+    if (isWorkingOrdersPilot(window)) {
+        return renderWorkingOrders(container, function workingRouteIsCurrent() {
+            return isNavigationStillCurrent(navigationId, expectedRoute);
+        });
+    }
     const cachedDashboard = dashboardController.getCachedDashboard();
     const hasCachedDashboard = cachedDashboard && cachedDashboard.meta && cachedDashboard.meta.cacheHit === true;
     if (!hasCachedDashboard) {

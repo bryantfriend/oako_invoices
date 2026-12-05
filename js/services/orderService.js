@@ -33,6 +33,8 @@ import { normalizeArchivedRecord } from "../core/archiveRecordHelpers.js";
 import { classifySyncError } from "./syncRetryPolicy.js";
 import sessionDataStore from './sessionDataStore.js';
 import { getInvoiceOrderIds, readInvoiceOrderGroups } from '../core/invoiceLinkedOrders.js';
+import { isWorkingOrdersPilot } from '../core/workingOrders.js';
+import { getSavedWorkingOrder } from './workingOrdersService.js';
 
 const COLLECTION = 'orders';
 const LEGACY_ARCHIVE_COLLECTION = 'orders_archive';
@@ -319,7 +321,19 @@ export const orderService = {
         }
         var committedOnly = options && options.committedOnly === true;
         var orderRef = doc(db, COLLECTION, id);
-        var localOrder = committedOnly ? null : await getLocalOrderSnapshot(id);
+        var useWorkingOrders = typeof window !== 'undefined' && isWorkingOrdersPilot(window);
+        var localOrder = null;
+        if (!committedOnly) {
+            // Keep pending details under the same account as the pilot worklist.
+            var owner = getCurrentUserId();
+            if (useWorkingOrders && owner) {
+                var localRows = await offlineQueueService.getLocalEntitySnapshots('order', owner);
+                if (getCurrentUserId() !== owner) throw orderReadError('unauthenticated', 'Account changed while opening the order.');
+                localOrder = Object.prototype.hasOwnProperty.call(localRows, id) ? localRows[id] : null;
+            } else {
+                localOrder = await getLocalOrderSnapshot(id);
+            }
+        }
         var readError = null;
         var timeoutId;
         if (offlineStatusService.canAttemptCloudRead()) {
@@ -349,6 +363,9 @@ export const orderService = {
             // Firestore uses a memory cache; the Orders screen also has an account-scoped cache.
         }
         var sessionOrder = getSessionOrder(id);
+        if (!sessionOrder && useWorkingOrders) {
+            sessionOrder = await getSavedWorkingOrder(id);
+        }
         if (sessionOrder || localOrder) return normalizeOrderSnapshot(id, sessionOrder, localOrder);
         if (readError) throw readError;
         throw orderReadError('unavailable', 'This order is not available offline. Reconnect and try again.');

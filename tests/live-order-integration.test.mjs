@@ -279,3 +279,18 @@ test('startup history is deferred only for the direct browser Invoices route', a
         }), row[4]);
     });
 });
+
+test('printing a linked order does not manufacture a complete cold Orders cache', async function() {
+    var writes = [];
+    var h = sessionHarness(async function() {
+        return { sessionRecords: { get: async function() { return null; }, put: async function(record) { writes.push(record); } } };
+    });
+    h.module.api.updateLoadedOrderRecord('only-printed-row', { isPrinted: true }, 'mark-invoice-printed');
+    await flush();
+    assert.equal(h.module.api.getOrdersSnapshot(), null);
+    assert.deepEqual(writes, []);
+    await seed(h);
+    h.module.api.updateLoadedOrderRecord('a', { isPrinted: true }, 'mark-invoice-printed');
+    assert.equal(h.module.api.getOrdersSnapshot().records[0].isPrinted, true);
+    h.close();
+});

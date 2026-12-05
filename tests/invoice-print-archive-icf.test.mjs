@@ -68,7 +68,7 @@ test('printing and archiving are wired through complete ICF flows', function() {
     assert.ok(invoiceView.includes('invoiceController.markPrinted(invoice.id, invoice.orderId, { invoice: invoice })'));
     assert.ok(!invoiceView.includes('orderService.updateOrder(invoice.orderId, orderUpdates)'));
     assert.ok(invoiceController.includes("sessionDataStore.updateInvoiceRecord(invoiceId, invoicePatch, 'mark-invoice-printed')"));
-    assert.ok(invoiceController.includes("sessionDataStore.updateOrderRecord(orderId, orderPatch, 'mark-invoice-printed')"));
+    assert.ok(invoiceController.includes("sessionDataStore.updateLoadedOrderRecord(orderId, orderPatch, 'mark-invoice-printed')"));
     assert.ok(invoiceView.includes('invoiceController.archiveInvoice(id)'));
     assert.ok(invoiceController.includes("sessionDataStore.removeInvoiceRecord(invoiceId, 'archive-invoice')"));
     assert.ok(invoiceService.includes('archiveInvoiceIntentModule.createArchiveInvoiceIntent'));

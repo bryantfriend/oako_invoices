@@ -276,7 +276,7 @@ export const invoiceController = {
             var invoicePatch = Object.assign({}, data.invoicePatch || {}, { updatedAt: new Date() });
             var orderPatch = Object.assign({}, data.orderPatch || {}, { updatedAt: new Date() });
             sessionDataStore.updateInvoiceRecord(invoiceId, invoicePatch, 'mark-invoice-printed');
-            sessionDataStore.updateOrderRecord(orderId, orderPatch, 'mark-invoice-printed');
+            sessionDataStore.updateLoadedOrderRecord(orderId, orderPatch, 'mark-invoice-printed');
             return data;
         } catch (error) {
             notificationService.error(error.message || 'Failed to mark invoice as printed.');

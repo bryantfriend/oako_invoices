@@ -5,6 +5,7 @@ import { statsService } from "../services/statsService.js";
 import { t } from "../core/i18n.js";
 import { getAnalyticsStatus } from "../core/orderRecordHelpers.js";
 import { productReconciliationService } from "../services/productReconciliationService.js";
+import { isWorkingOrdersPilot } from "../core/workingOrders.js";
 
 function buildDashboardResult(loadResult, reconciliationError) {
     var result = loadResult || {};
@@ -84,6 +85,10 @@ export const dashboardController = {
     },
 
     async loadDashboard(options) {
+        // A worklist is not the accounting history, and its startup must not
+        // download that history through the admin background preloader.
+        if (options && options.source === 'startup-preload' && typeof window !== 'undefined'
+            && isWorkingOrdersPilot(window)) return null;
         try {
             var result = await sessionDataStore.loadOrders(options || {});
             // Show account-scoped disk data before waiting for catalog/cloud reconciliation.

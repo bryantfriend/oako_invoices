@@ -127,6 +127,9 @@ const DICTIONARY = {
         btn_mark_printed: "Yes, Mark as Printed",
         btn_skip: "Skip",
         msg_invoice_printed: "Invoice Printed",
+        invoice_print_next_actions: "After printing",
+        invoice_print_new_order: "New order",
+        invoice_print_view_order: "View order",
 
         // Added manually
         confirm_manual_status: "Allow manual status change for this completed order?",
@@ -275,6 +278,9 @@ const DICTIONARY = {
         btn_mark_printed: "Да, отметить как напечатанный",
         btn_skip: "Пропустить",
         msg_invoice_printed: "Счет напечатан",
+        invoice_print_next_actions: "После печати",
+        invoice_print_new_order: "Новый заказ",
+        invoice_print_view_order: "Открыть заказ",
 
         // Added manually
         confirm_manual_status: "Разрешить ручное изменение статуса для этого завершенного заказа?",
@@ -423,6 +429,9 @@ const DICTIONARY = {
         btn_mark_printed: "Ооба, басып чыгарылды деп белгилөө",
         btn_skip: "Өткөрүп жиберүү",
         msg_invoice_printed: "Эсеп-фактура басып чыгарылды",
+        invoice_print_next_actions: "Басып чыгаргандан кийин",
+        invoice_print_new_order: "Жаңы буйрутма",
+        invoice_print_view_order: "Буйрутманы көрүү",
 
         // Added manually
         confirm_manual_status: "Аяктаган буйрутманын статусун кол менен өзгөртүүгө уруксат бересизби?",

@@ -1088,6 +1088,15 @@ var publicStoreApi = {
         return function stop() { liveObservers.delete(observer); };
     },
     getLiveStatus: function() { return orderLiveQueryService ? orderLiveQueryService.getStatus() : { state: 'disabled' }; },
+    updateLoadedOrderRecord: function(id, patch, reason) {
+        ensureOwner();
+        var orders = sessionDataStore.orders;
+        // A focused action such as printing may be the first Orders interaction.
+        // Its one-row patch is not a history snapshot and must not replace one on disk.
+        if (!orders.loaded || !Array.isArray(orders.extras.returnOrders)) return;
+        publicStoreApi.updateOrderRecord(id, patch, reason);
+    },
+
     updateOrderRecord: function(id, patch, reason) {
         updateRecord('orders', id, patch, reason);
         if (liveEnabled()) orderLiveQueryService.requestPublish();
