@@ -135,14 +135,18 @@ async function initApp() {
                 }
 
                 const { productService } = await import("./services/productService.js");
-                const { dashboardController } = await import("./controllers/dashboardController.js");
                 const { invoiceController } = await import("./controllers/invoiceController.js");
                 const { customerService } = await import("./services/customerService.js");
 
                 productService.getAllProducts().catch(logPreloadError('products'));
                 productService.getAllCategories().catch(logPreloadError('categories'));
                 customerService.getAllCustomers().catch(logPreloadError('customers'));
-                dashboardController.loadDashboard({ source: 'startup-preload' }).catch(logPreloadError('orders'));
+                // In the browser pilot, Orders is loaded by its route or an explicit
+                // Offline Data refresh. Existing device caches are left untouched.
+                if (!APP_CONFIG.DEFER_STARTUP_ORDER_HISTORY) {
+                    const { dashboardController } = await import("./controllers/dashboardController.js");
+                    dashboardController.loadDashboard({ source: 'startup-preload' }).catch(logPreloadError('orders'));
+                }
                 invoiceController.loadInvoiceList({ source: 'startup-preload' }).catch(logPreloadError('invoices'));
             } catch (e) {
                 console.warn("Failed to preload offline data:", e);

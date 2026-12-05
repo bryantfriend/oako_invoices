@@ -428,24 +428,25 @@ async function fetchOrdersData(options) {
 
 async function fetchInvoicesData() {
     var startedAt = getPerformanceNow();
-    var orderRows = getOrderRowsForInvoicePrintStatus();
-    var orderPromise = orderRows ? Promise.resolve(orderRows) : orderService.getAllOrders();
+    var owner = getCurrentOwnerKey();
     var groups = await Promise.all([
         invoiceService.getWorkingInvoices(),
-        orderPromise,
         settingsService.getInvoiceSettings().catch(function() {
             return {};
         })
     ]);
+    if (owner !== getCurrentOwnerKey()) throw new Error('Account changed while loading invoices.');
     var invoices = groups[0] || [];
-    var orders = groups[1] || [];
-    var settings = groups[2] || {};
+    var settings = groups[1] || {};
+    var orderRows = getOrderRowsForInvoicePrintStatus();
+    var orders = orderRows || await orderService.getOrdersForInvoicePrintStatus(invoices);
+    if (owner !== getCurrentOwnerKey()) throw new Error('Account changed while loading invoice print status.');
     var records = applyInvoicePrintStatus(invoices, orders);
     var queryCount = orderRows ? 3 : 4;
 
     logPerf('Invoices Firestore refresh', startedAt);
     logCache('Invoices', 'Firestore queries initiated by view', {
-        queries: queryCount,
+        queryGroups: queryCount,
         records: records.length,
         reusedOrdersCache: !!orderRows
     });

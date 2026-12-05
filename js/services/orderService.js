@@ -8,6 +8,7 @@ import {
     getDocFromServer,
     getDocFromCache,
     doc,
+    documentId,
     updateDoc,
     query,
     orderBy,
@@ -31,6 +32,7 @@ import archiveSelectedOrdersIntentModule from "../ICF/Intents/ArchiveSelectedOrd
 import { normalizeArchivedRecord } from "../core/archiveRecordHelpers.js";
 import { classifySyncError } from "./syncRetryPolicy.js";
 import sessionDataStore from './sessionDataStore.js';
+import { getInvoiceOrderIds, readInvoiceOrderGroups } from '../core/invoiceLinkedOrders.js';
 
 const COLLECTION = 'orders';
 const LEGACY_ARCHIVE_COLLECTION = 'orders_archive';
@@ -279,6 +281,36 @@ export const orderService = {
             logCollectionError(COLLECTION, error);
             throw error;
         }
+    },
+
+    async getOrdersForInvoicePrintStatus(invoices) {
+        var ids = getInvoiceOrderIds(invoices);
+        if (!ids.length) return [];
+        var owner = getCurrentUserId();
+        function assertOwner() {
+            if (!owner || getCurrentUserId() !== owner) {
+                throw orderReadError('unauthenticated', 'Account changed while loading invoice print status. Reload the invoice list.');
+            }
+        }
+        function readById(collectionName, batch) {
+            return getDocsWithCache(query(collection(db, collectionName), where(documentId(), 'in', batch)), {
+                collectionName: collectionName,
+                cacheKey: 'invoice-print-orders:' + owner + ':' + collectionName + ':' + JSON.stringify(batch),
+                timeoutMs: 15000,
+                attempts: 1
+            });
+        }
+        var rows = await readInvoiceOrderGroups(ids, function readCurrent(batch) {
+            return readById(COLLECTION, batch);
+        }, function readArchive(batch) {
+            return readById(LEGACY_ARCHIVE_COLLECTION, batch);
+        }, assertOwner);
+        var pending = await offlineQueueService.getLocalEntitySnapshots('order', owner);
+        assertOwner();
+        var pendingLinkedOrders = Object.fromEntries(ids.filter(function(id) {
+            return Object.prototype.hasOwnProperty.call(pending || {}, id);
+        }).map(function(id) { return [id, pending[id]]; }));
+        return mergeLocalOrders(mergeLegacyArchivedOrders(rows.current, rows.archive), pendingLinkedOrders);
     },
 
     async getOrderById(id, options) {

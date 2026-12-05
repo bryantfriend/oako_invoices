@@ -6,7 +6,7 @@ import { createFirebaseOrderStreamAdapter, selectReturnInvoices } from '../js/co
 import { normalizeArchivedRecord } from '../js/core/archiveRecordHelpers.js';
 
 const flush=()=>new Promise(r=>setImmediate(r));
-function sessionHarness() {
+function sessionHarness(openFixtureDisk) {
  const callbacks={},counts={sub:0,legacy:0,customers:0},local={order:{},invoice:{}};let queueChanged,publisher;
  const rawOrder={id:'a',status:'fulfilled',createdAt:'2026-11-01',totalAmount:100,items:[{productId:'p',quantity:5}]};
  const coordinator=createTripleStreams({subscribe:(name,meta,next)=>{counts.sub++;callbacks[name]=next;return ()=>{};},reconcileMissing:async()=>null,publish:(rows,meta)=>publisher?publisher(rows,meta):false});
@@ -17,7 +17,7 @@ function sessionHarness() {
  offlineQueueService:{getLocalEntitySnapshots:async name=>{ if (local.hook) await local.hook(name); return local[name]; },subscribe:fn=>{queueChanged=fn;}},selectReturnInvoices,normalizeArchivedRecord,
  orderService:{getAllOrders:async()=>{counts.legacy++;throw Error('unexpected legacy scan');}},invoiceService:{getReturnedInvoicesForAnalytics:async()=>{counts.legacy++;throw Error('unexpected invoice query');}},
  customerService:{getAllCustomers:async()=>{counts.customers++;return [];}},settingsService:{getInvoiceSettings:async()=>({currency:'KGS'})},
- readCachedRowsAsync:async key=>key==='products:all'?[{id:'p',unitCost:2}]:[],openOfflineDexieDatabase:async()=>({sessionRecords:{get:async()=>null,put:async()=>{}}}),
+ readCachedRowsAsync:async key=>key==='products:all'?[{id:'p',unitCost:2}]:[],openOfflineDexieDatabase:openFixtureDisk || (async()=>({sessionRecords:{get:async()=>null,put:async()=>{}}})),
  console:{info(){},warn(){},error(){}},performance,Date,Map,Set,setTimeout,clearTimeout};
  const module=new Function(...Object.keys(globals),source+';return {api:publicStoreApi,states:sessionDataStore,load:loadCollection,refresh:refreshCollection};')(...Object.values(globals));
  function emit(name,docs,meta={}){callbacks[name]({docs,fromCache:false,hasPendingWrites:false,...meta});}
@@ -122,4 +122,160 @@ test('direct shared order read retries a changed queue snapshot without reseedin
  {subscribe:fn=>{changed=fn;return ()=>{stopped=true;};},getLocalEntitySnapshots:async()=>{reads++;if(reads===1){changed();return {};}return {a:{...h.rawOrder,status:'paid'}};}},
  {currentUser:{uid:'u'}},(rows,pending)=>rows.map(row=>pending[row.id]||row),()=>0,()=>{},'orders');
  const rows=await service.getAllOrders();assert.equal(rows[0].status,'paid');assert.equal(reads,2);assert.equal(stopped,true);assert.equal(h.counts.sub,3);h.close();
+});
+
+test('Invoices landing joins only referenced orders without starting a history subscription', async function() {
+    var h = sessionHarness();
+    var visible = [{ id: 'printed', orderId: 'old-archive' }, { id: 'unprinted', orderId: 'missing' }];
+    h.globals.invoiceService.getWorkingInvoices = async function() { return visible; };
+    h.globals.orderService.getOrdersForInvoicePrintStatus = async function(invoices) {
+        assert.deepEqual(invoices, visible);
+        return [{ id: 'old-archive', archived: true, isPrinted: true }];
+    };
+    var result = await h.module.load('invoices', {});
+    assert.deepEqual(result.records.map(function(invoice) { return invoice.isPrinted; }), [true, false]);
+    assert.equal(h.counts.legacy, 0);
+    assert.equal(h.counts.sub, 0);
+    h.close();
+});
+
+test('Invoices reuses a loaded Orders session without a duplicate lookup', async function() {
+    var h = sessionHarness();
+    h.rawOrder.isPrinted = true;
+    await seed(h);
+    h.globals.invoiceService.getWorkingInvoices = async function() { return [{ id: 'invoice', orderId: 'a' }]; };
+    h.globals.orderService.getOrdersForInvoicePrintStatus = async function() { assert.fail('joined rows should come from the Orders session'); };
+    var result = await h.module.load('invoices', {});
+    assert.equal(result.records[0].isPrinted, true);
+    assert.equal(h.counts.sub, 3);
+    h.close();
+});
+
+async function checkAdminInvoiceStartup(deferStartupHistory) {
+    var disk = new Map();
+    async function openFixtureDisk() {
+        return { sessionRecords: {
+            get: async function(key) { return disk.get(key); },
+            put: async function(record) { disk.set(record.cacheKey, record); }
+        } };
+    }
+    var h = sessionHarness(openFixtureDisk);
+    h.globals.orderLiveQueryService.canUse = function() { return false; };
+
+    var current = Array.from({ length: 6236 }, function(_, index) {
+        return { id: 'c-' + index, status: 'fulfilled', items: [], isPrinted: true };
+    });
+    var archive = Array.from({ length: 200 }, function(_, index) {
+        return { id: 'a-' + index, status: 'fulfilled', items: [], isPrinted: true };
+    });
+    var visible = [{ id: 'i-1', orderId: 'c-1' }, { id: 'i-2', orderId: 'a-1' }];
+    var orderReads = [];
+    var invoiceReads = 0;
+    var queuedDraft = { id: 'draft-fixture', status: 'draft', items: [], syncStatus: 'pending' };
+    h.local.order[queuedDraft.id] = queuedDraft;
+    var orderSource = fs.readFileSync(new URL('../js/services/orderService.js', import.meta.url), 'utf8');
+    var methods = orderSource.slice(orderSource.indexOf('    async getAllOrders(options)'), orderSource.indexOf('    async getOrderById'));
+    var linked = await import('../js/core/invoiceLinkedOrders.js');
+    var orderGlobals = {
+        orderLiveQueryService: h.globals.orderLiveQueryService,
+        db: {},
+        COLLECTION: 'orders',
+        LEGACY_ARCHIVE_COLLECTION: 'orders_archive',
+        collection: function(_, name) { return { name: name }; },
+        query: function(ref, criteria) { return { name: ref.name, ids: criteria }; },
+        where: function(_, op, ids) { assert.equal(op, 'in'); return ids; },
+        documentId: function() { return '__name__'; },
+        getDocsWithCache: async function(query, options) {
+            var records = query.name === 'orders' ? current : archive;
+            var rows = query.ids ? records.filter(function(row) { return query.ids.includes(row.id); }) : records;
+            orderReads.push({ collection: query.name, scoped: Boolean(query.ids), documents: rows.length });
+            if (options.onReadSource) options.onReadSource('server');
+            return rows;
+        },
+        getCurrentUserId: function() { return 'u'; },
+        getInvoiceOrderIds: linked.getInvoiceOrderIds,
+        readInvoiceOrderGroups: linked.readInvoiceOrderGroups,
+        mergeLegacyArchivedOrders: function(active, legacy) { return active.concat(legacy); },
+        mergeLocalOrders: function(rows, local) { return rows.concat(Object.values(local)); },
+        getMillis: function() { return 0; },
+        offlineQueueService: h.globals.offlineQueueService,
+        logCollectionError: function(_, error) { assert.fail(error); }
+    };
+    Object.assign(h.globals.orderService, new Function(...Object.keys(orderGlobals), 'return ({' + methods + '});')(...Object.values(orderGlobals)));
+    h.globals.invoiceService.getWorkingInvoices = async function() { invoiceReads += visible.length; return visible; };
+    h.globals.invoiceService.getReturnedInvoicesForAnalytics = async function() { return []; };
+    var startup = fs.readFileSync(new URL('../js/main.js', import.meta.url), 'utf8');
+    var begin = startup.indexOf('        setTimeout(async () => {', startup.indexOf('// Preload Core Data for Offline Caching'));
+    var end = startup.indexOf(';', startup.indexOf('}, 1500)', begin)) + 1;
+    assert.ok(begin > 0 && end > begin);
+    var preload = startup.slice(begin, end).replace(/await import\([^)]*\)/g, 'mockModules');
+    var timer;
+    var tasks = [];
+    function track(task) { tasks.push(task); return task; }
+    var mockModules = {
+        productService: { getAllProducts: async function() {}, getAllCategories: async function() {} },
+        customerService: h.globals.customerService,
+        dashboardController: { loadDashboard: function(options) { return track(h.module.load('orders', options)); } },
+        invoiceController: { loadInvoiceList: function(options) { return track(h.module.load('invoices', options)); } }
+    };
+    var landing = await h.module.load('invoices', { source: 'fixture-direct-entry' });
+    assert.deepEqual(landing.records.map(function(row) { return row.isPrinted; }), [true, true]);
+    var direct = [{ collection: 'orders', scoped: true, documents: 1 }, { collection: 'orders_archive', scoped: true, documents: 1 }];
+    assert.deepEqual(orderReads, direct);
+    assert.equal(invoiceReads, 2);
+    var reopened = sessionHarness(openFixtureDisk);
+    reopened.globals.orderLiveQueryService.canUse = function() { return false; };
+    reopened.globals.invoiceService.getWorkingInvoices = async function() { assert.fail('offline replay fetched invoices'); };
+    var cachedInvoices = await reopened.module.load('invoices', {});
+    assert.equal(cachedInvoices.meta.source, 'dexie');
+    assert.deepEqual(cachedInvoices.records.map(function(row) { return row.isPrinted; }), [true, true]);
+    assert.equal(reopened.module.api.getOrdersSnapshot(), null);
+    reopened.close();
+    new Function('setTimeout', 'mockModules', 'authService', 'APP_CONFIG', preload)(
+        function(callback, delay) { assert.equal(delay, 1500); timer = callback; }, mockModules,
+        { getAuthDebugState: function() { return { signedIn: true, isAdmin: true }; } },
+        { DEFER_STARTUP_ORDER_HISTORY: deferStartupHistory }
+    );
+    await timer();
+    assert.equal(tasks.length, deferStartupHistory ? 1 : 2);
+    await Promise.all(tasks);
+    var afterPreload = direct.concat([
+        { collection: 'orders', scoped: false, documents: 6236 },
+        { collection: 'orders_archive', scoped: false, documents: 200 }
+    ]);
+    assert.deepEqual(orderReads, deferStartupHistory ? direct : afterPreload);
+    assert.equal(invoiceReads, 2);
+    assert.equal(Boolean(h.module.api.getOrdersSnapshot()), !deferStartupHistory);
+    var orders = await h.module.load('orders', { source: 'fixture-explicit-navigation' });
+    assert.equal(orders.records.length, 6437);
+    assert.ok(orders.records.find(function(row) { return row.id === queuedDraft.id; }));
+    assert.deepEqual(orderReads, afterPreload);
+    h.close();
+}
+
+test('normal admin Invoices startup still preloads the complete offline Orders cache', async function() {
+    await checkAdminInvoiceStartup(false);
+});
+
+test('pilot admin Invoices startup skips full order history until explicit navigation', async function() {
+    await checkAdminInvoiceStartup(true);
+});
+
+test('startup history is deferred only for the direct browser Invoices route', async function() {
+    var config = await import('../js/config.js');
+    var expected = [
+        ['https:', '', '#/invoices', false, true],
+        ['https:', '?deferOrderHistory=0', '#/invoices', false, false],
+        ['https:', '?liveOrderStreams=1', '#/invoices', false, false],
+        ['https:', '', '#/invoices', true, false],
+        ['https:', '', '#/login', false, false],
+        ['https:', '', '', false, false],
+        ['file:', '', '#/invoices', false, false]
+    ];
+    expected.forEach(function(row) {
+        assert.equal(config.isStartupOrderHistoryDeferred({
+            location: { protocol: row[0], search: row[1], hash: row[2] },
+            desktopApp: row[3]
+        }), row[4]);
+    });
 });
