@@ -189,6 +189,9 @@ export const renderDashboard = async (params, routeContext) => {
     let filteredOrders = [];
     let inventoryCategories = [];
     var inventoryDate = '';
+    var inventoryRequestId = 0;
+    var dashboardRefreshRequestId = 0;
+    var stockRefreshActive = false;
     let selectedOrderIds = new Set();
     let printableInvoiceByOrderId = {};
     let confirmedMissingInvoiceOrderIds = new Set();
@@ -322,41 +325,38 @@ export const renderDashboard = async (params, routeContext) => {
     }
 
     // Initial Fetch
-    let shouldRunBackgroundRefresh = false;
     let initialDashboardResult = cachedDashboard;
-    let initialInventoryData = [];
 
     if (hasCachedDashboard) {
-        shouldRunBackgroundRefresh = dashboardController.shouldRefreshDashboard();
         console.info('[PERF] Orders first visible render: memory cache path selected');
     } else {
-        const loadedDashboard = await dashboardController.loadDashboard({ source: 'orders-view' });
+        const loadedDashboard = await dashboardController.loadDashboard({ source: 'orders-view', deferReconciliation: true });
         if (!isNavigationStillCurrent(navigationId, expectedRoute)) {
             ignoreStaleRouteResult('dashboard-initial-load', expectedRoute, navigationId);
             return;
         }
         initialDashboardResult = loadedDashboard;
-        initialInventoryData = [];
-        shouldRunBackgroundRefresh = loadedDashboard.meta && loadedDashboard.meta.shouldRefresh === true;
     }
 
+    var initialMeta = initialDashboardResult && initialDashboardResult.meta || {};
+    var shouldRunBackgroundRefresh = initialMeta.shouldRefresh === true;
+    var displayedDashboardRevision = initialMeta.revision;
     const orders = initialDashboardResult && initialDashboardResult.orders ? initialDashboardResult.orders : [];
     const loadedReturnOrders = initialDashboardResult && initialDashboardResult.returnOrders ? initialDashboardResult.returnOrders : [];
     const loadedReturnInvoices = initialDashboardResult && initialDashboardResult.returnInvoices ? initialDashboardResult.returnInvoices : [];
     intelligenceSettings = initialDashboardResult && initialDashboardResult.intelligenceSettings ? initialDashboardResult.intelligenceSettings : {};
-    var reconciliationUnavailable = Boolean(initialDashboardResult && initialDashboardResult.meta && initialDashboardResult.meta.reconciliationUnavailable);
+    var reconciliationUnavailable = initialMeta.reconciliationUnavailable === true;
     allOrders = orders;
     activeOrders = getActiveOrders(allOrders);
     returnOrders = loadedReturnOrders;
     returnInvoices = loadedReturnInvoices;
     filteredOrders = [...activeOrders];
-    inventoryCategories = initialInventoryData;
 
     const getScrollPosition = () => container.scrollTop || 0;
 
     const restoreScrollPosition = (scrollTop) => {
         requestAnimationFrame(() => {
-            container.scrollTop = scrollTop;
+            if (isNavigationStillCurrent(navigationId, expectedRoute)) container.scrollTop = scrollTop;
         });
     };
 
@@ -370,58 +370,77 @@ export const renderDashboard = async (params, routeContext) => {
         console.info('[PIPELINE_FILTER] scrolledToTop: true');
     };
 
-    const refreshDashboardDataPreservingState = async function refreshDashboardDataPreservingState() {
-        const scrollTop = getScrollPosition();
-        console.info('[DASHBOARD_REFRESH] started navigationId=' + navigationId);
-        const { orders: refreshedOrders, returnOrders: refreshedReturnOrders = [], returnInvoices: refreshedReturnInvoices = [], intelligenceSettings: refreshedIntelligenceSettings = {}, meta: refreshedMeta = {} } = await dashboardController.refreshDashboard({ source: 'orders-background-refresh' });
-        if (!isNavigationStillCurrent(navigationId, expectedRoute)) {
-            ignoreStaleRouteResult('dashboard-background-refresh', expectedRoute, navigationId);
-            return;
-        }
-        if (refreshedMeta.error) throw new Error(String(refreshedMeta.error));
-        // Stock depends on the refreshed orders. Loading both in parallel can keep old reservations.
-        var refreshedInventoryDate = getLocalDateKey(new Date());
-        var refreshedInventoryData = inventoryCategories;
-        var inventoryError = null;
-        try {
-            refreshedInventoryData = await inventoryController.loadInventoryData(refreshedInventoryDate, { routeName: expectedRoute, navigationId: navigationId, forceRefresh: true, ordersAlreadyRefreshed: true, providedOrderRecords: dashboardController.liveEnabled && dashboardController.liveEnabled() ? refreshedOrders : null });
-        } catch (error) {
-            // Inventory availability must not block newly loaded orders from appearing.
-            inventoryError = error;
-        }
-        console.info('[DASHBOARD_REFRESH] cache updated');
-        if (!isNavigationStillCurrent(navigationId, expectedRoute)) {
-            console.info('[DASHBOARD_REFRESH] render skipped stale route');
-            ignoreStaleRouteResult('dashboard-background-refresh', expectedRoute, navigationId);
-            return;
-        }
-
-        if (dashboardController.liveEnabled && dashboardController.liveEnabled() && refreshedMeta.revision !== dashboardController.currentRevision()) return;
-        allOrders = refreshedOrders;
-        reconciliationUnavailable = refreshedMeta.reconciliationUnavailable === true;
+    function applyDashboardResult(result) {
+        var scrollTop = getScrollPosition();
+        var meta = result.meta || {};
+        allOrders = result.orders;
         activeOrders = getActiveOrders(allOrders);
-        returnOrders = refreshedReturnOrders;
-        returnInvoices = refreshedReturnInvoices;
-        intelligenceSettings = refreshedIntelligenceSettings;
-        inventoryCategories = refreshedInventoryData;
-        if (!inventoryError) inventoryDate = refreshedInventoryDate;
+        returnOrders = result.returnOrders || [];
+        returnInvoices = result.returnInvoices || [];
+        intelligenceSettings = result.intelligenceSettings || {};
+        reconciliationUnavailable = meta.reconciliationUnavailable === true;
+        displayedDashboardRevision = meta.revision;
         updatedCheckmarkUpdates.forEach(function settled(id) { if (!pendingCheckmarkUpdates.has(id)) updatedCheckmarkUpdates.delete(id); });
         renderUI();
-        refreshPrintableInvoiceMap().catch(function(error) {
-            console.warn('Printable invoice map refresh failed after Orders refresh.', error);
-        });
-        console.info('[DASHBOARD_REFRESH] rendered current route');
         restoreScrollPosition(scrollTop);
-        if (inventoryError) {
-            notificationService.error('Orders updated, but stock could not be refreshed. Use Refresh Stock to retry.');
+        return refreshPrintableInvoiceMap();
+    }
+
+    function renderCachedOrderChanges() {
+        if (!isNavigationStillCurrent(navigationId, expectedRoute)) return;
+        var result = dashboardController.getCachedDashboard();
+        if (result) return applyDashboardResult(result);
+    }
+
+    const refreshDashboardDataPreservingState = async function refreshDashboardDataPreservingState(options) {
+        if (!isNavigationStillCurrent(navigationId, expectedRoute)) return;
+        var background = Boolean(options && options.background);
+        var requestId = ++dashboardRefreshRequestId;
+        inventoryRequestId += 1;
+        console.info('[DASHBOARD_REFRESH] started navigationId=' + navigationId);
+        var result = await dashboardController.refreshDashboard({
+            source: background ? 'orders-background-refresh' : 'orders-refresh-stock',
+            background: background
+        });
+        if (requestId !== dashboardRefreshRequestId || !isNavigationStillCurrent(navigationId, expectedRoute)) {
+            ignoreStaleRouteResult('dashboard-background-refresh', expectedRoute, navigationId);
+            return;
+        }
+        var meta = result.meta || {};
+        if (meta.error) throw new Error(String(meta.error));
+        if (dashboardController.liveEnabled && dashboardController.liveEnabled() && meta.revision !== dashboardController.currentRevision()) return;
+        if (!background || meta.catalogChanged || meta.revision !== displayedDashboardRevision || reconciliationUnavailable !== (meta.reconciliationUnavailable === true)) {
+            applyDashboardResult(result).catch(function(error) {
+                console.warn('Printable invoice map refresh failed after Orders refresh.', error);
+            });
+        }
+        if (!background && meta.cacheHit === true) {
+            notificationService.error('Could not verify Orders with the server. Saved Orders are still visible.');
+        }
+        // Paint Orders first, then calculate stock from the updated reservations.
+        try {
+            await refreshInventoryStrip({ forceRefresh: !background });
+        } catch (error) {
+            if (requestId === dashboardRefreshRequestId && isNavigationStillCurrent(navigationId, expectedRoute)) {
+                notificationService.error('Stock could not be refreshed. Use Refresh Orders & Stock to retry.');
+            }
         }
     };
 
 
-    const refreshInventoryStrip = async function refreshInventoryStrip() {
+    const refreshInventoryStrip = async function refreshInventoryStrip(options) {
+        if (!isNavigationStillCurrent(navigationId, expectedRoute)) return;
+        var requestId = ++inventoryRequestId;
         var refreshedInventoryDate = getLocalDateKey(new Date());
-        const refreshedInventoryData = await inventoryController.loadInventoryData(refreshedInventoryDate, { routeName: expectedRoute, navigationId: navigationId, forceRefresh: true, providedOrderRecords: dashboardController.liveStockRecords ? dashboardController.liveStockRecords() : null });
-        if (!isNavigationStillCurrent(navigationId, expectedRoute)) {
+        var forceRefresh = Boolean(options && options.forceRefresh);
+        const refreshedInventoryData = await inventoryController.loadInventoryData(refreshedInventoryDate, {
+            routeName: expectedRoute,
+            navigationId: navigationId,
+            forceRefresh: forceRefresh,
+            ordersAlreadyRefreshed: true,
+            preferCachedCatalog: true
+        });
+        if (requestId !== inventoryRequestId || !isNavigationStillCurrent(navigationId, expectedRoute)) {
             ignoreStaleRouteResult('dashboard-inventory-strip', expectedRoute, navigationId);
             return;
         }
@@ -430,6 +449,8 @@ export const renderDashboard = async (params, routeContext) => {
         const inventoryMount = document.getElementById('inventory-strip-wrapper');
         if (inventoryMount) {
             inventoryMount.innerHTML = renderInventoryStrip(inventoryCategories);
+            var attentionStockMount = document.getElementById('orders-attention-stock');
+            if (attentionStockMount) attentionStockMount.innerHTML = renderAttentionStock(getLowStockProducts(inventoryCategories));
             attachInventoryStripListeners();
             if (!reconciliationUnavailable) { mountProductReconciliation(container, refreshDashboardDataPreservingState, expectedRoute); }
         } else {
@@ -438,15 +459,22 @@ export const renderDashboard = async (params, routeContext) => {
     };
 
     function attachInventoryStripListeners() {
-        var openInventoryButton = document.getElementById('open-inventory-btn');
-        if (openInventoryButton) {
-            openInventoryButton.addEventListener('click', function openInventory() {
-                router.navigate(ROUTES.INVENTORY);
-            });
+        function openInventory() {
+            router.navigate(ROUTES.INVENTORY);
         }
+        var openInventoryButton = document.getElementById('open-inventory-btn');
+        if (openInventoryButton) openInventoryButton.addEventListener('click', openInventory);
+        var attentionInventoryButton = document.getElementById('attention-inventory-btn');
+        if (attentionInventoryButton) attentionInventoryButton.addEventListener('click', openInventory);
         var refreshStockButton = document.getElementById('refresh-stock-btn');
         if (refreshStockButton) {
+            if (stockRefreshActive) {
+                refreshStockButton.disabled = true;
+                refreshStockButton.textContent = 'Refreshing…';
+            }
             refreshStockButton.addEventListener('click', withOvenLoading(async function refreshStock() {
+                if (stockRefreshActive) return;
+                stockRefreshActive = true;
                 refreshStockButton.disabled = true;
                 refreshStockButton.textContent = 'Refreshing…';
                 try {
@@ -454,34 +482,38 @@ export const renderDashboard = async (params, routeContext) => {
                 } catch (error) {
                     notificationService.error(error.message || 'Could not refresh stock.');
                 } finally {
-                    refreshStockButton.disabled = false;
-                    refreshStockButton.textContent = 'Refresh Stock';
+                    stockRefreshActive = false;
+                    var currentButton = document.getElementById('refresh-stock-btn');
+                    if (currentButton && isNavigationStillCurrent(navigationId, expectedRoute)) {
+                        currentButton.disabled = false;
+                        currentButton.textContent = 'Refresh Orders & Stock';
+                    }
                 }
             }, "Updating orders"));
         }
     }
 
-    const scheduleInvoiceListRefresh = (delayMs = 6000) => {
+    function schedulePaidOrderRender(delayMs) {
         if (invoiceRefreshTimer) {
             clearTimeout(invoiceRefreshTimer);
         }
 
-        invoiceRefreshTimer = setTimeout(async () => {
+        invoiceRefreshTimer = setTimeout(async function renderPaidOrders() {
             invoiceRefreshTimer = null;
             if (!isNavigationStillCurrent(navigationId, expectedRoute)) return;
 
             if (pendingCheckmarkUpdates.size > 0) {
-                scheduleInvoiceListRefresh(1000);
+                if (isNavigationStillCurrent(navigationId, expectedRoute)) schedulePaidOrderRender(1000);
                 return;
             }
 
             try {
-                await refreshDashboardDataPreservingState();
+                await renderCachedOrderChanges();
             } catch (error) {
                 notificationService.error(error.message || t('msg_load_fail'));
             }
         }, delayMs);
-    };
+    }
 
     const updateLocalOrder = (id, updates) => {
         const applyUpdate = order => {
@@ -964,23 +996,26 @@ export const renderDashboard = async (params, routeContext) => {
                         </button>
                     `).join('') : '<div class="empty-state compact">No urgent order actions for the selected data.</div>'}
                 </div>
-                ${lowStockProducts.length ? `
-                    <div class="attention-stock">
-                        <div class="attention-stock-header">
-                            <strong>Low Stock</strong>
-                            <button type="button" id="open-inventory-btn" class="text-link-btn">Open Inventory</button>
-                        </div>
-                        ${lowStockProducts.slice(0, 4).map(product => `
-                            <div class="attention-stock-row">
-                                <span>${escapeHtml(product.displayName || product.name || 'Product')}</span>
-                                <strong>${Number(product.left ?? 0)} left</strong>
-                            </div>
-                        `).join('')}
-                    </div>
-                ` : ''}
+                <div id="orders-attention-stock">${renderAttentionStock(lowStockProducts)}</div>
             </aside>
         `;
     };
+
+    function renderAttentionStock(products) {
+        if (!products.length) return '';
+        return `
+            <div class="attention-stock">
+                <div class="attention-stock-header">
+                    <strong>Low Stock</strong>
+                    <button type="button" id="attention-inventory-btn" class="text-link-btn">Open Inventory</button>
+                </div>
+                ${products.slice(0, 4).map(function renderLowStockProduct(product) {
+                    return '<div class="attention-stock-row"><span>' + escapeHtml(product.displayName || product.name || 'Product')
+                        + '</span><strong>' + Number(product.left || 0) + ' left</strong></div>';
+                }).join('')}
+            </div>
+        `;
+    }
 
     const renderTopProductsList = (productChart) => {
         const rows = (productChart.fullLabels || productChart.labels || []).map((label, index) => ({
@@ -1120,7 +1155,7 @@ export const renderDashboard = async (params, routeContext) => {
             .sort((a, b) => (a.left ?? 0) - (b.left ?? 0));
 
         if (products.length === 0) {
-            return '<div class="dashboard-card inventory-strip"><h3>Inventory Left Today</h3><small>' + escapeHtml(streamLabel) + '</small><p>Stock has not loaded, or no inventory products are configured.</p><button id="refresh-stock-btn" class="btn btn-secondary btn-sm">Refresh Stock</button> <button id="open-inventory-btn" class="btn btn-secondary btn-sm">Open Inventory</button></div>';
+            return '<div class="dashboard-card inventory-strip"><h3>Inventory Left Today</h3><p>Stock has not loaded, or no inventory products are configured.</p><button id="refresh-stock-btn" class="btn btn-secondary btn-sm">Refresh Orders &amp; Stock</button> <button id="open-inventory-btn" class="btn btn-secondary btn-sm">Open Inventory</button></div>';
         }
 
         return `
@@ -1131,7 +1166,7 @@ export const renderDashboard = async (params, routeContext) => {
                         <div style="font-size: 10px; color: var(--color-gray-400); margin-top: 2px;">${escapeHtml(streamLabel)}<br>${escapeHtml(inventoryDate)} · Stock remaining after saved orders, as shown in Inventory</div>
                     </div>
                     <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-                        <button id="refresh-stock-btn" class="btn btn-secondary btn-sm" style="font-size: 11px;">Refresh Stock</button>
+                        <button id="refresh-stock-btn" class="btn btn-secondary btn-sm" style="font-size: 11px;">Refresh Orders &amp; Stock</button>
                         <button id="open-inventory-btn" class="btn btn-secondary btn-sm" style="font-size: 11px;">Open Inventory</button>
                     </div>
                 </div>
@@ -1798,7 +1833,7 @@ export const renderDashboard = async (params, routeContext) => {
                         source: 'orders-tab',
                         printOptions: {
                             deliveryRun: deliveryRun === true,
-                            onDesktopConfirmed: refreshDashboardDataPreservingState,
+                            onDesktopConfirmed: renderCachedOrderChanges,
                             previewWindow: previewWindow,
                             orderSnapshots: allOrders.filter(function selectedSnapshot(order) { return orderedOrderIds.includes(order.id); }),
                             onProgress: function(progress) {
@@ -2195,7 +2230,7 @@ export const renderDashboard = async (params, routeContext) => {
                 button.classList.add('is-pending');
                 button.title = 'Updating...';
             }
-            scheduleInvoiceListRefresh(6000);
+            schedulePaidOrderRender(6000);
 
             const { orderService } = await import("../services/orderService.js");
             const { gamificationService } = await import("../services/gamificationService.js");
@@ -2228,7 +2263,7 @@ export const renderDashboard = async (params, routeContext) => {
             await orderService.updateOrderStatus(id, 'fulfilled');
             dashboardController.updateCachedOrder(id, { status: 'fulfilled', fulfilledAt: new Date(), updatedAt: new Date() }, 'mark-fulfilled');
             await gamificationService.awardAction('ordersFulfilled');
-            renderDashboard();
+            await renderCachedOrderChanges();
         }, "Updating orders");
 
         window.viewOrder = (id) => router.navigate(ROUTES.ORDER_DETAIL.replace(':id', id));
@@ -2291,7 +2326,7 @@ export const renderDashboard = async (params, routeContext) => {
                 const { orderService } = await import("../services/orderService.js");
                 await orderService.updateOrder(id, { isPrinted: isPrintedState });
                 dashboardController.updateCachedOrder(id, { isPrinted: isPrintedState, updatedAt: new Date() }, 'toggle-printed');
-                await renderDashboard();
+                await renderCachedOrderChanges();
             } catch (error) {
                 notificationService.error(error.message || 'Could not update print status. Please try again.');
             }
@@ -2409,9 +2444,20 @@ export const renderDashboard = async (params, routeContext) => {
         window.setTimeout(function refreshInitialInventory() {
             refreshInventoryStrip().catch(function(error) {
                 console.warn('Inventory strip refresh failed.', error);
-                notificationService.error('Stock could not be loaded. Use Refresh Stock to retry.');
+                if (isNavigationStillCurrent(navigationId, expectedRoute)) {
+                    notificationService.error('Stock could not be loaded. Use Refresh Orders & Stock to retry.');
+                }
             });
         }, 0);
+        if (reconciliationUnavailable) {
+            dashboardController.reconcileCachedDashboard().then(function renderReconciledDashboard(result) {
+                if (result && dashboardRefreshRequestId === 0 && isNavigationStillCurrent(navigationId, expectedRoute)) {
+                    return applyDashboardResult(result);
+                }
+            }).catch(function(error) {
+                console.warn('Orders product matching could not be loaded.', error);
+            });
+        }
     }
 };
 import { reserveInvoicePrintWindow } from '../services/nativeInvoicePrintService.js';

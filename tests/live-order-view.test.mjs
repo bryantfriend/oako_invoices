@@ -17,8 +17,9 @@ test('a user date/filter render consumes deferred live data and clears only sett
 
 test('failed side context refresh surfaces error before inventory or result rendering',()=>{
  const refresh=source.slice(source.indexOf('const refreshDashboardDataPreservingState'),source.indexOf('const refreshDashboardDataPreservingState')+2400);
- assert(refresh.indexOf('if (refreshedMeta.error) throw new Error') < refresh.indexOf('await inventoryController.loadInventoryData'));
- assert(refresh.includes('if (refreshedMeta.error) throw new Error'));
+ assert(refresh.indexOf('if (meta.error) throw new Error') < refresh.indexOf('await refreshInventoryStrip'));
+ assert(refresh.indexOf('if (meta.error) throw new Error') < refresh.indexOf('applyDashboardResult(result)'));
+ assert(refresh.includes('if (meta.error) throw new Error'));
 });
 
 test('older deferred revision cannot replace newer explicit refresh data',()=>{

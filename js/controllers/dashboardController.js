@@ -7,20 +7,24 @@ import { getAnalyticsStatus } from "../core/orderRecordHelpers.js";
 import { productReconciliationService } from "../services/productReconciliationService.js";
 import { isWorkingOrdersPilot } from "../core/workingOrders.js";
 
-function buildDashboardResult(loadResult, reconciliationError) {
+function buildDashboardResult(loadResult, reconciliationUnavailable) {
     var result = loadResult || {};
     var extras = result.extras || {};
     // Match availability must not suppress order history or monetary statistics.
-    var orders = reconciliationError ? result.records || [] : productReconciliationService.projectRecords(result.records || [], 'orders');
+    var orders = reconciliationUnavailable ? result.records || [] : productReconciliationService.projectRecords(result.records || [], 'orders');
 
     return {
         orders: orders,
         returnOrders: orders,
-        returnInvoices: reconciliationError ? extras.returnInvoices || [] : productReconciliationService.projectRecords(extras.returnInvoices || [], 'order-returns'),
+        returnInvoices: reconciliationUnavailable ? extras.returnInvoices || [] : productReconciliationService.projectRecords(extras.returnInvoices || [], 'order-returns'),
         intelligenceSettings: extras.intelligenceSettings || {},
         metrics: dashboardController.calculateMetrics(orders),
-        meta: Object.assign({}, result.meta || {}, { reconciliationUnavailable: Boolean(reconciliationError) })
+        meta: Object.assign({}, result.meta || {}, { reconciliationUnavailable: reconciliationUnavailable })
     };
+}
+
+function hasDashboardCatalog() {
+    return productReconciliationService.getContext().products.length > 0;
 }
 
 async function loadDashboardReconciliation(forceRefresh) {
@@ -29,10 +33,10 @@ async function loadDashboardReconciliation(forceRefresh) {
         if (!context.products.length) {
             throw new Error('Product catalog is unavailable.');
         }
-        return null;
+        return false;
     } catch (error) {
         console.warn('Historical product matches are unavailable; preserving Orders statistics.', error);
-        return error;
+        return !hasDashboardCatalog();
     }
 }
 
@@ -55,7 +59,6 @@ export const dashboardController = {
         }, current);
     },
     getCachedDashboard: function() {
-        if (!productReconciliationService.getContext().products.length) { return null; }
         var snapshot = sessionDataStore.getOrdersSnapshot();
         if (!snapshot) {
             return null;
@@ -72,16 +75,7 @@ export const dashboardController = {
                 loadedAt: snapshot.loadedAt || null,
                 readCount: 0
             }
-        });
-    },
-
-    shouldRefreshDashboard: function() {
-        var snapshot = sessionDataStore.getOrdersSnapshot();
-        if (!snapshot) {
-            return true;
-        }
-
-        return snapshot.shouldRefresh === true;
+        }, !hasDashboardCatalog());
     },
 
     async loadDashboard(options) {
@@ -89,19 +83,14 @@ export const dashboardController = {
         // download that history through the admin background preloader.
         if (options && options.source === 'startup-preload' && typeof window !== 'undefined'
             && isWorkingOrdersPilot(window)) return null;
+        var safeOptions = options || {};
         try {
-            var result = await sessionDataStore.loadOrders(options || {});
-            // Show account-scoped disk data before waiting for catalog/cloud reconciliation.
-            // The view's existing background refresh restores matching controls afterward.
-            var reconciliationError = null;
-            if (result.meta && result.meta.cacheHit === true) {
-                if (!productReconciliationService.getContext().products.length) {
-                    reconciliationError = new Error('Product matches are loading in the background.');
-                }
-            } else {
-                reconciliationError = await loadDashboardReconciliation(false);
+            var result = await sessionDataStore.loadOrders(safeOptions);
+            var reconciliationUnavailable = !hasDashboardCatalog();
+            if (reconciliationUnavailable && safeOptions.deferReconciliation !== true && !(result.meta && result.meta.cacheHit === true)) {
+                reconciliationUnavailable = await loadDashboardReconciliation(false);
             }
-            return buildDashboardResult(result, reconciliationError);
+            return buildDashboardResult(result, reconciliationUnavailable);
         } catch (error) {
             console.error("Dashboard Load Error:", error);
             notificationService.error(t('msg_load_fail'));
@@ -109,11 +98,22 @@ export const dashboardController = {
         }
     },
 
+    async reconcileCachedDashboard() {
+        if (await loadDashboardReconciliation(false)) return null;
+        return dashboardController.getCachedDashboard();
+    },
+
     async refreshDashboard(options) {
+        var safeOptions = options || {};
+        var previousCatalog = productReconciliationService.getContext();
         try {
-            var reconciliationError = await loadDashboardReconciliation(true);
-            var result = await sessionDataStore.refreshOrders(options || {});
-            return buildDashboardResult(result, reconciliationError);
+            var results = await Promise.all([
+                sessionDataStore.refreshOrders(safeOptions),
+                loadDashboardReconciliation(safeOptions.background !== true)
+            ]);
+            var result = buildDashboardResult(results[0], results[1]);
+            result.meta.catalogChanged = !results[1] && previousCatalog !== productReconciliationService.getContext();
+            return result;
         } catch (error) {
             console.error("Dashboard Refresh Error:", error);
             // A failed read is not an empty collection. Let the view retain its last result.

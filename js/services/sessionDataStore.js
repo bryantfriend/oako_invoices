@@ -24,6 +24,8 @@ var SESSION_REFRESH_AGE_MS = 20000;
 var liveObservers = new Set();
 var liveQueueRevision = 0;
 function liveEnabled() { return Boolean(orderLiveQueryService && orderLiveQueryService.canUse()); }
+var ORDERS_REFRESH_AGE_MS = 5 * 60 * 1000;
+var ORDERS_REFRESH_RETRY_MS = 30 * 1000;
 var SESSION_CACHE_SCHEMA = 'session-v1';
 
 var sessionDataStore = {
@@ -38,7 +40,11 @@ function createCollectionState(name) {
         records: [],
         loaded: false,
         loadedAt: null,
+        serverLoadedAt: 0,
+        retryOrdersAfter: 0,
+        hasCollectionData: false,
         loadingPromise: null,
+        generation: 0,
         revision: 0,
         ownerKey: '',
         extras: {},
@@ -99,10 +105,15 @@ function resetCollectionState(state, reason) {
     state.liveContext = null;
     state.loaded = false;
     state.loadedAt = null;
+    state.serverLoadedAt = 0;
+    state.retryOrdersAfter = 0;
+    state.hasCollectionData = false;
     state.loadingPromise = null;
+    state.generation = state.generation + 1;
     state.revision = state.revision + 1;
     state.extras = {};
     state.lastError = null;
+    state.lastMutationAt = 0;
     state.recordMutations = {};
     state.lastReadCount = 0;
     state.lastInvalidationReason = reason || '';
@@ -260,6 +271,7 @@ async function readDexieCache(collectionName) {
             records: JSON.parse(record.rowsJson),
             extras: record.extrasJson ? JSON.parse(record.extrasJson) : {},
             loadedAt: record.loadedAt || null,
+            serverLoadedAt: Number(record.serverLoadedAt) || 0,
             source: 'dexie'
         };
     } catch (error) {
@@ -271,28 +283,27 @@ async function readDexieCache(collectionName) {
     }
 }
 
-async function writeDexieCache(collectionName, records, extras, loadedAt) {
-    var ownerKey = getCurrentOwnerKey();
-    var cacheKey = getCacheKey(collectionName, ownerKey);
-
+async function writeDexieCache(state) {
     try {
+        var savedRecord = {
+            cacheKey: getCacheKey(state.name, state.ownerKey),
+            ownerKey: state.ownerKey,
+            collectionName: state.name,
+            rowsJson: JSON.stringify(state.records),
+            extrasJson: JSON.stringify(state.extras),
+            loadedAt: new Date(state.loadedAt || Date.now()).toISOString(),
+            serverLoadedAt: state.serverLoadedAt
+        };
         var database = await openOfflineDexieDatabase();
         if (!database.sessionRecords) {
             return false;
         }
 
-        await database.sessionRecords.put({
-            cacheKey: cacheKey,
-            ownerKey: ownerKey,
-            collectionName: collectionName,
-            rowsJson: JSON.stringify(records || []),
-            extrasJson: JSON.stringify(extras || {}),
-            loadedAt: loadedAt ? new Date(loadedAt).toISOString() : null
-        });
+        await database.sessionRecords.put(savedRecord);
         return true;
     } catch (error) {
         console.warn('[PERF] Dexie session cache write failed.', {
-            collectionName: collectionName,
+            collectionName: state.name,
             message: error && error.message ? error.message : ''
         });
         return false;
@@ -319,7 +330,7 @@ async function deleteDexieCache(collectionName) {
 function getSnapshot(collectionName) {
     ensureOwner();
     var state = sessionDataStore[collectionName];
-    if (!state || !state.loaded) {
+    if (!state || !state.loaded || (collectionName === 'orders' && !state.hasCollectionData)) {
         return null;
     }
 
@@ -330,11 +341,15 @@ function getSnapshot(collectionName) {
         revision: state.revision,
         source: 'memory',
         liveSequence: state.liveSequence,
-        shouldRefresh: isStale(state)
+        shouldRefresh: shouldRefreshCollection(state)
     };
 }
 
-function isStale(state) {
+function shouldRefreshCollection(state) {
+    if (state.name === 'orders') {
+        var now = Date.now();
+        return now >= state.retryOrdersAfter && (!state.serverLoadedAt || now - state.serverLoadedAt >= ORDERS_REFRESH_AGE_MS);
+    }
     if (!state || !state.loadedAt) {
         return true;
     }
@@ -349,6 +364,7 @@ function assignCollectionData(state, records, extras, readCount, reason) {
 
     state.records = safeRecords;
     state.loaded = true;
+    state.hasCollectionData = true;
     state.loadedAt = Date.now();
     state.extras = safeExtras;
     state.lastError = null;
@@ -359,7 +375,7 @@ function assignCollectionData(state, records, extras, readCount, reason) {
     }
 
     if (reason !== 'dexie-cache') {
-        writeDexieCache(state.name, state.records, state.extras, state.loadedAt);
+        writeDexieCache(state);
     }
 
     return {
@@ -369,11 +385,20 @@ function assignCollectionData(state, records, extras, readCount, reason) {
     };
 }
 
+async function readOrderRows(options) {
+    var source = 'cache';
+    var rows = await orderService.getAllOrders({
+        forceRefresh: options && options.forceRefresh === true,
+        onReadSource: function(readSource) { source = readSource; }
+    });
+    return { rows: rows, authoritative: source === 'server' };
+}
+
 async function fetchOrdersData(options) {
     var live = liveEnabled() ? await orderLiveQueryService.requestSnapshot() : null;
-    var authoritative = false;
     var startedAt = getPerformanceNow();
     var queryCount = 5;
+    var ordersPromise = live ? null : readOrderRows(options);
     var referenceGroupsPromise = Promise.all([
         readCachedRowsAsync('products:all').catch(function() { return []; }),
         readCachedRowsAsync('categories:all').catch(function() { return []; }),
@@ -384,15 +409,12 @@ async function fetchOrdersData(options) {
         })
     ]);
     var groups = await Promise.all([
-        live ? mergeLiveOrders(live.orders, live.owner) : orderService.getAllOrders({
-            forceRefresh: options && options.forceRefresh === true,
-            onReadSource: function(source) { authoritative = source === 'server'; }
-        }),
+        live ? mergeLiveOrders(live.orders, live.owner).then(function(rows) { return { rows: rows, authoritative: true }; }) : ordersPromise,
         customerService.getAllCustomers(),
         live ? Promise.resolve(selectReturnInvoices(live.invoiceRows)) : invoiceService.getReturnedInvoicesForAnalytics(),
         referenceGroupsPromise
     ]);
-    var orders = groups[0] || [];
+    var orders = groups[0].rows || [];
     var customers = groups[1] || [];
     var returnInvoices = groups[2] || [];
     var referenceGroups = groups[3] || [];
@@ -416,9 +438,8 @@ async function fetchOrdersData(options) {
         records: enrichedOrders,
         live: live,
         liveContext: live ? { customers: customers, products: products, categories: productCategories, settings: intelligenceSettings, owner: live.owner } : null,
-        authoritative: live ? true : authoritative,
+        authoritative: groups[0].authoritative,
         extras: {
-            returnOrders: enrichedOrders,
             returnInvoices: returnInvoices,
             intelligenceSettings: intelligenceSettings
         },
@@ -438,7 +459,7 @@ async function fetchInvoicesData() {
     if (owner !== getCurrentOwnerKey()) throw new Error('Account changed while loading invoices.');
     var invoices = groups[0] || [];
     var settings = groups[1] || {};
-    var orderRows = getOrderRowsForInvoicePrintStatus();
+    var orderRows = await getOrderRowsForInvoicePrintStatus();
     var orders = orderRows || await orderService.getOrdersForInvoicePrintStatus(invoices);
     if (owner !== getCurrentOwnerKey()) throw new Error('Account changed while loading invoice print status.');
     var records = applyInvoicePrintStatus(invoices, orders);
@@ -448,7 +469,7 @@ async function fetchInvoicesData() {
     logCache('Invoices', 'Firestore queries initiated by view', {
         queryGroups: queryCount,
         records: records.length,
-        reusedOrdersCache: !!orderRows
+        reusedOrdersCache: Boolean(orderRows)
     });
 
     return {
@@ -461,10 +482,23 @@ async function fetchInvoicesData() {
     };
 }
 
-function getOrderRowsForInvoicePrintStatus() {
+async function getOrderRowsForInvoicePrintStatus() {
     var ordersState = sessionDataStore.orders;
-    if (ordersState && ordersState.loaded && ordersState.records.length > 0) {
+    var generation = ordersState.generation;
+    var ownerKey = ordersState.ownerKey;
+    if (ordersState.hasCollectionData) {
         return cloneRecords(ordersState.records);
+    }
+
+    var cached = await readDexieCache('orders');
+    if (!isCurrentCollectionLoad(ordersState, ownerKey, generation)) {
+        throw new Error('The data session changed while loading.');
+    }
+    if (ordersState.hasCollectionData) {
+        return cloneRecords(ordersState.records);
+    }
+    if (hasUsableOrdersCache(cached)) {
+        return mergeDiskOrders(ordersState, cached.records);
     }
 
     return null;
@@ -761,25 +795,57 @@ function getIntentErrorMessage(result) {
     return 'Session data intent failed.';
 }
 
-async function loadCollection(collectionName, options) {
+function hasUsableOrdersCache(cached) {
+    return cached && Array.isArray(cached.records) && (cached.records.length > 0 || cached.serverLoadedAt > 0);
+}
+
+function mergeDiskOrders(state, diskRecords) {
+    var byId = new Map(diskRecords.map(function(record) { return [record.id, record]; }));
+    state.records.forEach(function(record) {
+        if (state.recordMutations[record.id]) {
+            byId.set(record.id, Object.assign({}, byId.get(record.id), record));
+        }
+    });
+    Object.keys(state.recordMutations).forEach(function(id) {
+        if (state.recordMutations[id].removed) {
+            byId.delete(id);
+        }
+    });
+    return Array.from(byId.values());
+}
+
+function isCurrentCollectionLoad(state, ownerKey, generation) {
+    return state.generation === generation && ownerKey === getCurrentOwnerKey();
+}
+
+function getSessionFlightKey(collectionName, action, options) {
     ensureOwner();
+    var mode = options.forceRefresh === true ? 'force' : (options.background === true ? 'background' : 'default');
+    return collectionName + ':' + action + ':' + sessionDataStore[collectionName].generation + ':' + mode;
+}
+
+async function loadCollection(collectionName, options) {
+    var ownerKey = ensureOwner();
     var state = sessionDataStore[collectionName];
+    var generation = state.generation;
     var label = collectionName === 'orders' ? 'Orders' : 'Invoices';
     var startedAt = getPerformanceNow();
     var safeOptions = options || {};
+    var forceRefresh = safeOptions.forceRefresh === true;
+    var isOrders = collectionName === 'orders';
 
-    if (state.loaded && safeOptions.forceRefresh !== true) {
+    if (state.loaded && !forceRefresh && (!isOrders || state.hasCollectionData)) {
         logPerf(label + ' cache lookup', startedAt);
         logCache(label, 'cache hit', {
             source: 'memory',
             records: state.records.length,
             reusedLoadingPromise: false,
-            shouldRefresh: isStale(state)
+            shouldRefresh: shouldRefreshCollection(state)
         });
         return buildLoadResult(state, 'memory', true, false, false);
     }
 
-    if (state.loadingPromise && safeOptions.forceRefresh !== true) {
+    if (state.loadingPromise) {
         logPerf(label + ' cache lookup', startedAt);
         logCache(label, 'cache miss; reused loading promise', {
             records: state.records.length,
@@ -788,19 +854,32 @@ async function loadCollection(collectionName, options) {
         return state.loadingPromise;
     }
 
-    var dexieRecord = safeOptions.skipDexie === true ? null : await readDexieCache(collectionName);
-    if (dexieRecord && Array.isArray(dexieRecord.records) && dexieRecord.records.length > 0 && safeOptions.forceRefresh !== true) {
-        assignCollectionData(state, dexieRecord.records, dexieRecord.extras || {}, 0, 'dexie-cache');
+    var dexieRecord = forceRefresh || safeOptions.skipDexie === true ? null : await readDexieCache(collectionName);
+    if (!isCurrentCollectionLoad(state, ownerKey, generation)) {
+        throw new Error('The data session changed while loading.');
+    }
+    if (state.loadingPromise) {
+        return state.loadingPromise;
+    }
+    if (!forceRefresh && state.hasCollectionData) {
+        return buildLoadResult(state, 'memory', true, false, false);
+    }
+    var hasDexieData = isOrders ? hasUsableOrdersCache(dexieRecord) : dexieRecord && Array.isArray(dexieRecord.records) && dexieRecord.records.length > 0;
+    if (hasDexieData) {
+        var records = isOrders ? mergeDiskOrders(state, dexieRecord.records) : dexieRecord.records;
+        assignCollectionData(state, records, dexieRecord.extras || {}, 0, 'dexie-cache');
         // Reading yesterday's snapshot does not make it fresh or rewrite its cache age.
         state.loadedAt = new Date(dexieRecord.loadedAt || 0).getTime() || 0;
+        state.serverLoadedAt = dexieRecord.serverLoadedAt;
+        var shouldRefresh = !isOrders || shouldRefreshCollection(state);
         logPerf(label + ' cache lookup', startedAt);
         logCache(label, 'cache hit', {
             source: 'dexie',
             records: state.records.length,
             reusedLoadingPromise: false,
-            shouldRefresh: true
+            shouldRefresh: shouldRefresh
         });
-        return buildLoadResult(state, 'dexie', true, false, true);
+        return buildLoadResult(state, 'dexie', true, false, shouldRefresh);
     }
 
     logPerf(label + ' cache lookup', startedAt);
@@ -814,12 +893,20 @@ async function loadCollection(collectionName, options) {
 }
 
 async function refreshCollection(collectionName, options) {
-    ensureOwner();
+    var ownerKey = ensureOwner();
+    var state = sessionDataStore[collectionName];
+    var generation = state.generation;
+    var backgroundOrders = collectionName === 'orders' && options && options.background === true && options.forceRefresh !== true;
+    if (backgroundOrders && !state.hasCollectionData) {
+        await loadCollection(collectionName, options);
+        if (!isCurrentCollectionLoad(state, ownerKey, generation)) {
+            throw new Error('The data session changed while loading.');
+        }
+    }
     var safeOptions = Object.assign({}, options || {}, {
         forceRefresh: true,
         skipDexie: true
     });
-    var state = sessionDataStore[collectionName];
     var label = collectionName === 'orders' ? 'Orders' : 'Invoices';
 
     if (state.loadingPromise) {
@@ -827,6 +914,10 @@ async function refreshCollection(collectionName, options) {
             reusedLoadingPromise: true
         });
         return state.loadingPromise;
+    }
+
+    if (backgroundOrders && !shouldRefreshCollection(state)) {
+        return buildLoadResult(state, 'memory', true, false, false);
     }
 
     state.loadingPromise = fetchAndAssignCollection(collectionName, safeOptions);
@@ -838,9 +929,15 @@ async function fetchAndAssignCollection(collectionName, options) {
     var label = collectionName === 'orders' ? 'Orders' : 'Invoices';
     var reconciliationStartedAt = 0;
     var startRevision = state.revision;
+    var ownerKey = state.ownerKey;
+    var generation = state.generation;
+    var isOrders = collectionName === 'orders';
 
     try {
-        var loaded = collectionName === 'orders' ? await fetchOrdersData(options) : await fetchInvoicesData();
+        var loaded = isOrders ? await fetchOrdersData(options) : await fetchInvoicesData();
+        if (!isCurrentCollectionLoad(state, ownerKey, generation)) {
+            throw new Error('Account changed or the data session changed while loading.');
+        }
         if (loaded.live) {
             var stable = false;
             for (var attempt = 0; attempt < 3 && !stable; attempt += 1) {
@@ -863,6 +960,14 @@ async function fetchAndAssignCollection(collectionName, options) {
         var mutationBoundary = state.lastMutationAt || 0;
         var incomingRecords = loaded.live ? loaded.records : mergeRecordsByFreshness(state.records, loaded.records || [], loaded.authoritative === true, state.recordMutations, startRevision);
         if (loaded.live) state.recordMutations = {};
+        if (isOrders) {
+            if (loaded.authoritative) {
+                state.serverLoadedAt = Date.now();
+                state.retryOrdersAfter = 0;
+            } else {
+                state.retryOrdersAfter = Date.now() + ORDERS_REFRESH_RETRY_MS;
+            }
+        }
         var assignment = assignCollectionData(state, incomingRecords, loaded.extras || {}, loaded.readCount, 'firestore-refresh');
 
         if (mutationBoundary && state.loadedAt && state.loadedAt < mutationBoundary) {
@@ -878,8 +983,17 @@ async function fetchAndAssignCollection(collectionName, options) {
             queries: state.lastReadCount
         });
 
+        if (isOrders && !loaded.authoritative) {
+            return buildLoadResult(state, 'cache-after-refresh', true, assignment.changed, false);
+        }
         return buildLoadResult(state, 'firestore', false, assignment.changed, false);
     } catch (error) {
+        if (!isCurrentCollectionLoad(state, ownerKey, generation)) {
+            throw error;
+        }
+        if (isOrders) {
+            state.retryOrdersAfter = Date.now() + ORDERS_REFRESH_RETRY_MS;
+        }
         state.lastError = error;
         if (collectionName === 'orders' && liveEnabled()) notifyLiveObservers();
         logCache(label, 'background refresh failed', {
@@ -890,8 +1004,10 @@ async function fetchAndAssignCollection(collectionName, options) {
         }
         throw error;
     } finally {
-        state.loadingPromise = null;
-        if (collectionName === 'orders' && liveEnabled()) orderLiveQueryService.requestPublish();
+        if (state.generation === generation) {
+            state.loadingPromise = null;
+        }
+        if (isCurrentCollectionLoad(state, ownerKey, generation) && isOrders && liveEnabled()) orderLiveQueryService.requestPublish();
     }
 }
 
@@ -906,7 +1022,7 @@ function buildLoadResult(state, source, cacheHit, changed, shouldRefresh) {
             loaded: state.loaded === true,
             loadedAt: state.loadedAt,
             revision: state.revision,
-            shouldRefresh: shouldRefresh === true || isStale(state),
+            shouldRefresh: shouldRefresh === true || shouldRefreshCollection(state),
             readCount: state.lastReadCount || 0,
             invalidationReason: state.lastInvalidationReason || '',
             error: state.lastError ? state.lastError.message : null
@@ -957,7 +1073,9 @@ function updateRecord(collectionName, id, patch, reason) {
     state.lastMutationAt = Date.now();
     state.recordMutations[id] = { revision: state.revision, removed: false };
     state.lastInvalidationReason = reason || 'mutation-update';
-    writeDexieCache(collectionName, state.records, state.extras, state.loadedAt);
+    if (collectionName !== 'orders' || state.hasCollectionData) {
+        writeDexieCache(state);
+    }
     logCache(collectionName === 'orders' ? 'Orders' : 'Invoices', 'cache updated after mutation', {
         id: id,
         reason: reason || 'mutation-update',
@@ -984,7 +1102,9 @@ function removeRecord(collectionName, id, reason) {
     state.lastMutationAt = Date.now();
     state.recordMutations[id] = { revision: state.revision, removed: true };
     state.lastInvalidationReason = reason || 'mutation-remove';
-    writeDexieCache(collectionName, state.records, state.extras, state.loadedAt);
+    if (collectionName !== 'orders' || state.hasCollectionData) {
+        writeDexieCache(state);
+    }
     logCache(collectionName === 'orders' ? 'Orders' : 'Invoices', 'cache removed record after mutation', {
         id: id,
         reason: reason || 'mutation-remove',
@@ -1017,16 +1137,16 @@ var publicStoreApi = {
 
     loadOrders: function(options) {
         var safeOptions = options || {};
-        return runSingleFlight('orders:load:active', function() {
+        return runSingleFlight(getSessionFlightKey('orders', 'load', safeOptions), function() {
             return runIntent(loadOrdersIntentModule, 'createLoadOrdersIntent', safeOptions);
-        }, { force: safeOptions.forceRefresh === true });
+        });
     },
 
     refreshOrders: function(options) {
         var safeOptions = options || {};
-        return runSingleFlight('orders:refresh:includeArchived:true', function() {
+        return runSingleFlight(getSessionFlightKey('orders', 'refresh', safeOptions), function() {
             return runIntent(refreshOrdersIntentModule, 'createRefreshOrdersIntent', safeOptions);
-        }, { force: safeOptions.forceRefresh === true });
+        });
     },
 
     invalidateOrdersCache: function(reason) {
@@ -1037,16 +1157,16 @@ var publicStoreApi = {
 
     loadInvoices: function(options) {
         var safeOptions = options || {};
-        return runSingleFlight('invoices:load:working', function() {
+        return runSingleFlight(getSessionFlightKey('invoices', 'load', safeOptions), function() {
             return runIntent(loadInvoicesIntentModule, 'createLoadInvoicesIntent', safeOptions);
-        }, { force: safeOptions.forceRefresh === true });
+        });
     },
 
     refreshInvoices: function(options) {
         var safeOptions = options || {};
-        return runSingleFlight('invoices:refresh:working', function() {
+        return runSingleFlight(getSessionFlightKey('invoices', 'refresh', safeOptions), function() {
             return runIntent(refreshInvoicesIntentModule, 'createRefreshInvoicesIntent', safeOptions);
-        }, { force: safeOptions.forceRefresh === true });
+        });
     },
 
     invalidateInvoicesCache: function(reason) {
@@ -1171,7 +1291,8 @@ async function publishLiveSnapshot(rows, snapshot) {
     state.recordMutations = {};
     state.revision += 1;
     state.lastError = null;
-    writeDexieCache('orders', state.records, state.extras, state.loadedAt);
+    state.serverLoadedAt = Date.now();
+    writeDexieCache(state);
     notifyLiveObservers();
     return true;
 }

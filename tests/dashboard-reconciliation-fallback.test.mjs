@@ -13,17 +13,26 @@ var bundle = await build({
     } }]
 });
 
-function harness(emptyCatalog, refreshError, cached) {
+function harness(emptyCatalog, refreshError, cached, requests) {
     var orders = [{ id: 'sale', status: 'confirmed', totalAmount: 120 }];
     var module = { exports: {} };
     var dependencies = {
         sessionDataStore: {
             loadOrders: async function() { return { records: orders, extras: { returnInvoices: [{ id: 'return' }] }, meta: { cacheHit: cached === true, shouldRefresh: cached === true } }; },
-            refreshOrders: async function() { if (refreshError) throw refreshError; return { records: orders }; }
+            refreshOrders: async function(options) {
+                if (requests) requests.push(['orders', options.background]);
+                if (refreshError) throw refreshError;
+                return { records: orders };
+            }
         },
         productReconciliationService: { productReconciliationService: {
             getContext: function() { return { products: [] }; },
-            loadContext: async function() { if (cached) assert.fail('Cached Orders must render before a catalog cloud request'); if (emptyCatalog) return { products: [] }; throw new Error('unavailable'); },
+            loadContext: async function(products, categories, forceRefresh) {
+                if (requests) requests.push(['catalog', forceRefresh]);
+                if (cached) assert.fail('Cached Orders must render before a catalog cloud request');
+                if (emptyCatalog) return { products: [] };
+                throw new Error('unavailable');
+            },
             projectRecords: function() { throw new Error('Do not reconcile against an unavailable catalog'); }
         } },
         orderRecordHelpers: { getAnalyticsStatus: function(order) { return order.status; } },
@@ -55,6 +64,21 @@ test('cached Orders render without waiting for cloud product matching', async fu
     assert.equal(result.orders.length, 1);
     assert.equal(result.metrics.totalConfirmedAmount, 120);
     assert.equal(result.meta.shouldRefresh, true);
+});
+
+test('Orders first paint can defer catalog I/O with a cold session cache', async function() {
+    var requests = [];
+    var result = await harness(true, null, false, requests).loadDashboard({ deferReconciliation: true });
+    assert.equal(result.orders.length, 1);
+    assert.equal(result.meta.reconciliationUnavailable, true);
+    assert.deepEqual(requests, []);
+});
+
+test('Background refresh starts the Orders read and revalidates the catalog without forcing it', async function() {
+    var requests = [];
+    var result = await harness(true, null, false, requests).refreshDashboard({ background: true });
+    assert.equal(result.orders.length, 1);
+    assert.deepEqual(requests, [['orders', true], ['catalog', false]]);
 });
 
 test('an unavailable product catalog does not erase historical Orders statistics', async function() {

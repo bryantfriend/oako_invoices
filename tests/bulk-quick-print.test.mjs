@@ -48,7 +48,7 @@ test('Orders Quick Print includes saved orders and avoids eager full-invoice loa
     assert.match(dashboardSource, /orders-printable-check/);
     assert.doesNotMatch(dashboardSource, /getInvoicesByOrderIds\(missingOrderIds\)/);
     assert.doesNotMatch(dashboardSource, /orders-printable-map/);
-    assert.equal((dashboardSource.match(/scheduleInvoiceListRefresh\(6000\)/g) || []).length, 1);
+    assert.equal((dashboardSource.match(/schedulePaidOrderRender\(6000\)/g) || []).length, 1);
     assert.match(sessionSource, /getKnownPrintableInvoiceReferences: function\(\)/);
     assert.match(sessionSource, /invoiceId: invoice\.id/);
 });

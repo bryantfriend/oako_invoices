@@ -15,9 +15,16 @@ export const inventoryController = {
     async loadInventoryData(date, options) {
         var safeOptions = options || {};
         var key = 'inventory:daily:' + String(date || 'today') + (safeOptions.forceRefresh === true ? ':refresh' : '');
-        return runSingleFlight(key, function() {
+        if (safeOptions.ordersAlreadyRefreshed === true) key += ':existing-orders';
+        if (safeOptions.preferCachedCatalog === true) key += ':existing-catalog';
+        var result = await runSingleFlight(key, function() {
             return inventoryController.loadInventoryDataOnce(date, safeOptions);
         });
+        if (safeOptions.routeName && safeOptions.navigationId && !isNavigationStillCurrent(safeOptions.navigationId, safeOptions.routeName)) {
+            ignoreStaleRouteResult('inventory-load', safeOptions.routeName, safeOptions.navigationId);
+            return [];
+        }
+        return result;
     },
 
     async loadInventoryDataOnce(date, options) {
@@ -29,7 +36,9 @@ export const inventoryController = {
             var usesBreadDefault = false;
 
             // 2. Fetch all products and categories
-            const [allProducts, allCategories] = await Promise.all([
+            var catalog = safeOptions.preferCachedCatalog === true ? productReconciliationService.getContext() : null;
+            if (catalog && !catalog.products.length) catalog = await productReconciliationService.loadContext();
+            const [allProducts, allCategories] = catalog ? [catalog.products, catalog.categories] : await Promise.all([
                 productService.getAllProducts(),
                 productService.getAllCategories()
             ]);
@@ -55,7 +64,7 @@ export const inventoryController = {
             // 5. Count saved orders for their scheduled date, including drafts.
             var providedOrders = Array.isArray(safeOptions.providedOrderRecords) ? safeOptions.providedOrderRecords : null;
             var orderSnapshot = sessionDataStore.getOrdersSnapshot();
-            var shouldRefreshOrders = (safeOptions.forceRefresh === true && safeOptions.ordersAlreadyRefreshed !== true) || Boolean(orderSnapshot && orderSnapshot.shouldRefresh);
+            var shouldRefreshOrders = safeOptions.ordersAlreadyRefreshed !== true && (safeOptions.forceRefresh === true || Boolean(orderSnapshot && orderSnapshot.shouldRefresh));
             var allOrders = orderSnapshot && Array.isArray(orderSnapshot.records) ? orderSnapshot.records : null;
             if (providedOrders) allOrders = providedOrders;
             if (!providedOrders && (!allOrders || shouldRefreshOrders)) {
@@ -65,11 +74,7 @@ export const inventoryController = {
                 });
                 allOrders = loadedOrders.records || [];
             }
-            if (safeOptions.routeName && safeOptions.navigationId && !isNavigationStillCurrent(safeOptions.navigationId, safeOptions.routeName)) {
-                ignoreStaleRouteResult('inventory-load', safeOptions.routeName, safeOptions.navigationId);
-                return [];
-            }
-            await productReconciliationService.loadContext(allProducts, allCategories);
+            if (!catalog) await productReconciliationService.loadContext(allProducts, allCategories);
             var reconciledOrders = productReconciliationService.projectRecords(allOrders, 'inventory');
             var orderTotals = buildInventoryOrderTotals(reconciledOrders, date);
 

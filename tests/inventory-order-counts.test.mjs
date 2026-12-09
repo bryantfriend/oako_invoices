@@ -36,7 +36,7 @@ function createHarness() {
     products.forEach(function(product) {
         records[product.id] = { totalBaked: 10, invoiceQuantity: 0, returnedQuantity: 0, availableQuantity: 10, locked: true };
     });
-    var state = { orders: [], records: records, refreshedOrders: null, loads: [], errors: [] };
+    var state = { orders: [], records: records, refreshedOrders: null, ordersStale: false, productReads: 0, loads: [], errors: [] };
     var dependencies = {
         authService: { getCurrentUser: function() { return { uid: 'inventory-test-admin' }; } },
         store: { getState: function() { return { adminProfile: { role: 'admin' } }; } },
@@ -46,14 +46,15 @@ function createHarness() {
             error: function(message) { state.errors.push(message); }
         },
         productService: {
-            getAllProducts: async function() { return products; },
-            getAllCategories: async function() { return categories; }
+            getAllProducts: async function() { state.productReads += 1; return products; },
+            getAllCategories: async function() { state.productReads += 1; return categories; }
         },
         inventoryService: {
             getInventorySettings: async function() { return { enabledCategories: ['bread', 'other'] }; },
             getDailyInventory: async function() { return state.records; }
         },
         productReconciliationService: {
+            getContext: function() { return { products: products, categories: categories }; },
             loadContext: async function() {},
             projectRecords: function(orders) {
                 return reconcileProductRecords(orders, { products: products, categories: categories, mappings: {} }).records;
@@ -65,7 +66,7 @@ function createHarness() {
             getAllOrders: async function() { return state.orders; }
         },
         sessionDataStore: {
-            getOrdersSnapshot: function() { return { records: state.orders, shouldRefresh: false }; },
+            getOrdersSnapshot: function() { return { records: state.orders, shouldRefresh: state.ordersStale }; },
             loadOrders: async function(options) {
                 state.loads.push(options);
                 if (options.forceRefresh && state.refreshedOrders) state.orders = state.refreshedOrders;
@@ -207,10 +208,12 @@ test('Production Planner does not subtract reservations for the same orders agai
     });
 });
 
-test('Orders can refresh production while reusing the orders it just loaded', async function() {
+test('Orders stock uses the current Orders snapshot and catalog even if the snapshot needs cloud refresh', async function() {
     var harness = createHarness();
     harness.state.orders = [Object.assign(makeDraft(harness.products, 4), { status: 'confirmed', isPrinted: true })];
-    var rows = await loadRows(harness, { forceRefresh: true, ordersAlreadyRefreshed: true });
+    harness.state.ordersStale = true;
+    var rows = await loadRows(harness, { forceRefresh: true, ordersAlreadyRefreshed: true, preferCachedCatalog: true });
     assert.equal(harness.state.loads.length, 0);
+    assert.equal(harness.state.productReads, 0);
     rows.forEach(function(row) { assert.equal(row.left, 6); });
 });
