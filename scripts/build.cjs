@@ -8,8 +8,8 @@ const vendorDir = path.join(root, 'vendor');
 const tempDir = path.join(root, '.workbox');
 const bundledWorker = path.join(tempDir, 'sw-bundled.js');
 const deploymentVersion = {
-    appVersion: '2.86',
-    serviceWorkerVersion: '2.86',
+    appVersion: '2.87',
+    serviceWorkerVersion: '2.87',
     dexieSchemaVersion: 3
 };
 

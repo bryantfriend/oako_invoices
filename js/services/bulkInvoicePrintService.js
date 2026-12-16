@@ -167,7 +167,9 @@ function addFullPage(pdf, canvas, hasPage) {
         pdf.addPage();
     }
     var size = getPageSize(pdf);
-    pdf.addImage(canvas, 'JPEG', 0, 0, size.width, size.height, undefined, 'MEDIUM');
+    var image = canvas.toDataURL ? canvas.toDataURL('image/jpeg', 1) : canvas;
+    pdf.addImage(image, 'JPEG', 0, 0, size.width, size.height, undefined, 'MEDIUM');
+    return image;
 }
 
 function createRotatedHalfCanvas(sourceCanvas) {
@@ -202,6 +204,7 @@ function addTwoUpSheet(pdf, firstCanvas, secondCanvas, hasPage) {
     pdf.setDrawColor(220, 226, 218);
     pdf.setLineDashPattern([2, 2], 0);
     pdf.line(0, halfHeight, size.width, halfHeight);
+    return firstHalf;
 }
 
 function yieldToBrowser() {
@@ -302,21 +305,57 @@ function buildFilename(count, layout) {
     return 'Kyrgyz-Organics-Invoices-' + date + '-' + count + '-' + suffix + '.pdf';
 }
 
-function openPdfBlob(pdf, filename, previewWindow) {
-    var blob = pdf.output('blob');
-    var namedBlob = typeof File === 'function'
-        ? new File([blob], filename, { type: 'application/pdf' })
-        : blob;
-    var blobUrl = URL.createObjectURL(namedBlob);
+function openPdfBlob(pdf, filename, previewWindow, images, layout, settings) {
     if (!previewWindow || previewWindow.closed) {
-        URL.revokeObjectURL(blobUrl);
         throw new Error('The print-preview tab was closed before the PDF was ready.');
     }
-    previewWindow.document.title = filename;
-    previewWindow.location.replace(blobUrl);
-    setTimeout(function() {
-        URL.revokeObjectURL(blobUrl);
-    }, 300000);
+    var blob = pdf.output('blob');
+    var doc = previewWindow.document;
+    var size = getPageSize(pdf);
+    var twoUp = layout === 'two-up-portrait';
+    // Print the same JPEGs used in the PDF, without requiring a PDF viewer or
+    // a download. Each pair is positioned inside one unbreakable sheet.
+    doc.open();
+    doc.write(`<!doctype html><html><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>${escapeHtml(filename)}</title><style>
+        body{margin:0;background:#e9ede8;color:#20371c;font:15px system-ui}
+        header{display:flex;align-items:center;justify-content:center;gap:16px;flex-wrap:wrap;
+            background:white;position:sticky;top:0;z-index:1;padding:12px;border-bottom:1px solid #ccd6c8}
+        button,a{font:inherit;font-weight:600;color:#24582c;cursor:pointer}
+        button{background:#24582c;color:white;border:0;border-radius:6px;padding:9px 24px}
+        button:disabled{opacity:.5;cursor:wait}
+        section{position:relative;aspect-ratio:${size.width}/${size.height};max-width:${size.width}mm;
+            margin:16px auto;background:white;break-inside:avoid;overflow:hidden}
+        img{position:absolute;left:0;top:0;width:100%;height:${twoUp ? 50 : 100}%}
+        img+img{top:50%;border-top:1px dashed #ccd6c8;box-sizing:border-box}
+        @page{size:${getPaperFormat(settings)} portrait;margin:0}
+        @media print{header{display:none}body{background:white}
+            section{margin:0;width:100%;max-width:none;height:99.9vh;aspect-ratio:auto}
+            section+section{break-before:page}}
+        </style></head><body><header><button disabled onclick="print()">Print</button>
+        <a>Download PDF</a><span>${images.length} ${images.length === 1 ? 'sheet' : 'sheets'}</span>
+        </header><main></main></body></html>`);
+    doc.close();
+    // The preview owns the URL until it closes, even if the app reloads.
+    var blobUrl = previewWindow.URL.createObjectURL(blob);
+    var link = doc.querySelector('a');
+    link.download = filename;
+    link.href = blobUrl;
+    var main = doc.querySelector('main');
+    images.forEach(function(image) {
+        var sheet = doc.createElement('section');
+        var first = doc.createElement('img');
+        first.src = image;
+        sheet.appendChild(first);
+        if (twoUp) sheet.appendChild(first.cloneNode());
+        main.appendChild(sheet);
+    });
+    Promise.all(Array.from(doc.images, waitForImage)).then(function() {
+        doc.querySelector('button').disabled = false;
+    }).catch(function() {
+        doc.querySelector('span').textContent = 'Preview unavailable. Download the PDF to print.';
+    });
     return {
         blob: blob,
         filename: filename,
@@ -349,6 +388,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         var completedInvoices = 0;
         var includedInvoices = [];
         var preparedPages = [];
+        var sheetImages = [];
         var printLanguage = context && context.language ? context.language : 'en';
         var invoiceIndex = 0;
 
@@ -400,10 +440,10 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                     var canvas = await capturePage(pages[pageIndex]);
                     if (layout === 'two-up-portrait') {
                         // Each invoice page needs an office and customer copy on the same sheet.
-                        addTwoUpSheet(pdf, canvas, canvas, hasPdfPage);
+                        sheetImages.push(addTwoUpSheet(pdf, canvas, canvas, hasPdfPage));
                         hasPdfPage = true;
                     } else {
-                        addFullPage(pdf, canvas, hasPdfPage);
+                        sheetImages.push(addFullPage(pdf, canvas, hasPdfPage));
                         hasPdfPage = true;
                     }
                     pageIndex = pageIndex + 1;
@@ -429,6 +469,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                     console.warn('Could not save Quick Print diagnostics.', supportError);
                 }
                 // Remove every page of a failed invoice, including partially rendered ones.
+                sheetImages.length = previousPageCount;
                 while (pdf && pdf.getNumberOfPages() > previousPageCount) {
                     pdf.deletePage(pdf.getNumberOfPages());
                 }
@@ -464,7 +505,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
             });
         }
         pdf.setProperties({ title: filename });
-        var opened = openPdfBlob(pdf, filename, options ? options.previewWindow : null);
+        var opened = openPdfBlob(pdf, filename, options ? options.previewWindow : null, sheetImages, layout, settings);
         console.info('[BULK_PRINT] completed', {
             invoiceCount: completedInvoices,
             layout: layout,

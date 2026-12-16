@@ -138,7 +138,9 @@ test('Bulk PDF service uses one PDF and duplicates every invoice page into two h
     assert.match(source, /while \(invoiceIndex < invoices\.length\)/);
     assert.match(source, /addTwoUpSheet\(pdf, canvas, canvas, hasPdfPage\)/);
     assert.doesNotMatch(source, /pendingHalf/);
-    assert.match(source, /previewWindow\.location\.replace\(blobUrl\)/);
+    assert.match(source, /previewWindow\.URL\.createObjectURL\(blob\)/);
+    assert.match(source, /link\.download = filename/);
+    assert.doesNotMatch(source, /revokeObjectURL|location\.replace\(blobUrl\)/);
     assert.doesNotMatch(source, /router\.navigate|window\.print\(/);
     assert.doesNotMatch(source, /indexedDB|openOfflineDexieDatabase|localStorage/);
 });

@@ -45,7 +45,10 @@ function harness(invoices) {
     };
     context.createRotatedHalfCanvas = function(canvas) { return canvas; };
     context.yieldToBrowser = async function() {};
-    context.openPdfBlob = function() { opened += 1; return {}; };
+    context.openPdfBlob = function(pdf, filename, popup, images) {
+        opened += 1;
+        return { previewImages: Array.from(images) };
+    };
     return { context: context, sheets: sheets, opened: function() { return opened; } };
 }
 function invoice(id, overrides) {
@@ -57,6 +60,7 @@ test('detail two-up PDFs use current invoice snapshots instead of stale cache or
     var current = invoice('order', { pages: ['updated-page-1', 'updated-page-2'] });
     var result = await h.context.generateCombinedPdf(['order'], 'two-up-portrait', {}, { invoiceSnapshots: [current] });
     assert.deepEqual(h.sheets, [['updated-page-1', 'updated-page-1'], ['updated-page-2', 'updated-page-2']]);
+    assert.deepEqual(result.previewImages, current.pages);
     assert.equal(result.includedInvoices[0], current);
     assert.equal(h.opened(), 1);
 
@@ -76,6 +80,7 @@ for (const layout of ['full', 'two-up-portrait']) {
         assert.match(result.failedInvoices.join(';'), /token sync failed/);
         assert.match(result.failedInvoices.join(';'), /Order missing: sync unavailable/);
         assert.deepEqual(h.sheets, layout === 'full' ? [['good'], ['last']] : [['good', 'good'], ['last', 'last']]);
+        assert.deepEqual(result.previewImages, ['good', 'last']);
         assert.equal(h.opened(), 1);
         assert.equal(h.context.isGenerationActive(), false);
     });
