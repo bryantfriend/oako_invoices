@@ -89,19 +89,9 @@ function waitForImage(image) {
 
 async function waitForAssets(container) {
     var images = Array.prototype.slice.call(container.querySelectorAll('img'));
-    var index = 0;
-    while (index < images.length) {
-        await waitForImage(images[index]);
-        index = index + 1;
-    }
-    if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready;
-    }
-    await new Promise(function(resolve) {
-        requestAnimationFrame(function() {
-            requestAnimationFrame(resolve);
-        });
-    });
+    // Flush layout before checking font readiness, including in a background tab.
+    container.getBoundingClientRect();
+    await Promise.all([document.fonts?.ready, ...images.map(waitForImage)]);
 }
 
 function createRenderHost(pageHtml) {
@@ -141,6 +131,8 @@ async function capturePage(pageHtml) {
             scale: 2,
             useCORS: true,
             allowTaint: false,
+            // The print host is a sibling of the app. Skip the dashboard during capture.
+            ignoreElements: function(element) { return element.id === 'app'; },
             logging: false,
             imageTimeout: 20000,
             width: mounted.page.scrollWidth,
@@ -198,9 +190,13 @@ function addTwoUpSheet(pdf, firstCanvas, secondCanvas, hasPage) {
     var size = getPageSize(pdf);
     var halfHeight = size.height / 2;
     var firstHalf = createRotatedHalfCanvas(firstCanvas);
+    // jsPDF serializes a canvas on every addImage, even for identical copies.
+    if (secondCanvas === firstCanvas && firstHalf.toDataURL) {
+        firstHalf = firstHalf.toDataURL('image/jpeg', 1);
+    }
     pdf.addImage(firstHalf, 'JPEG', 0, 0, size.width, halfHeight, undefined, 'MEDIUM');
     if (secondCanvas) {
-        var secondHalf = createRotatedHalfCanvas(secondCanvas);
+        var secondHalf = secondCanvas === firstCanvas ? firstHalf : createRotatedHalfCanvas(secondCanvas);
         pdf.addImage(secondHalf, 'JPEG', 0, halfHeight, size.width, halfHeight, undefined, 'MEDIUM');
     }
     pdf.setDrawColor(220, 226, 218);
@@ -352,6 +348,8 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         var hasPdfPage = false;
         var completedInvoices = 0;
         var includedInvoices = [];
+        var preparedPages = [];
+        var printLanguage = context && context.language ? context.language : 'en';
         var invoiceIndex = 0;
 
         while (invoiceIndex < invoices.length) {
@@ -389,7 +387,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                 var pages = buildInvoicePrintPages({
                     invoice: invoice,
                     settings: settings,
-                    language: context && context.language ? context.language : 'en',
+                    language: printLanguage,
                     currentPage: 1,
                     scale: 1,
                     showAllPages: true
@@ -413,7 +411,10 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                 }
                 completedInvoices = completedInvoices + 1;
                 includedInvoices.push(invoice);
-                if (desktopPrinting) hasPdfPage = true;
+                if (desktopPrinting) {
+                    preparedPages.push(pages);
+                    hasPdfPage = true;
+                }
             } catch (invoiceError) {
                 failedInvoices.push((invoice ? getInvoiceLabel(invoice) : 'Order ' + orderIds[invoiceIndex]) + ': ' + invoiceError.message);
                 try {
@@ -453,6 +454,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         if (desktopPrinting) {
             var nativeResult = await showNativeInvoicePrint(options.previewWindow, includedInvoices, settings, {
                 layout: layout, autoPrint: false, deliveryRun: options.deliveryRun === true, onConfirmed: options.onDesktopConfirmed,
+                preparedPages: preparedPages, preparedLanguage: printLanguage,
                 skippedInvoices: failedInvoices
             });
             return Object.assign({}, nativeResult, {

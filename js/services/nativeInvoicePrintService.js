@@ -129,14 +129,12 @@ export async function showNativeInvoicePrint(popup, invoices, settings, options)
             if (!invoice.invoiceQrDataUrl) invoice.invoiceQrDataUrl = await qrService.generateQrDataUrl(invoice, 300);
             records.push(invoice);
             ovenProgress.update((index + 1) / invoices.length * 80, 'Preparing invoice ' + (index + 1) + ' of ' + invoices.length);
-            pages = pages.concat(
-                buildInvoicePrintPages({
-                    invoice: invoice,
-                    settings: settings,
-                    language: i18n.getLanguage(),
-                    showAllPages: true,
-                }),
-            );
+            var language = i18n.getLanguage();
+            var prepared = safeOptions.preparedLanguage === language && safeOptions.preparedPages?.[index];
+            var invoicePages = prepared || buildInvoicePrintPages({
+                invoice: invoice, settings: settings, language: language, showAllPages: true
+            });
+            for (var page of invoicePages) pages.push(page);
         }
         if (!pages.length) throw new Error('There are no invoices to print.');
         if (popup.closed) throw new Error('Print preview was closed. Reopen it to continue.');

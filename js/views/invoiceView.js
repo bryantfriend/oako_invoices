@@ -875,12 +875,14 @@ export const renderInvoiceDetail = async ({ id }) => {
     const container = document.getElementById('page-container');
     container.innerHTML = LoadingSkeleton();
 
-    let invoice = invoiceController.getCachedInvoice(id);
+    const cachedDetail = invoiceController.getCachedInvoiceDetail(id);
+    let invoice = cachedDetail.invoice;
     const usedCachedInvoice = Boolean(invoice);
     let allProducts = [];
-    let liveSettings = invoiceController.getCachedInvoiceSettings();
+    let liveSettings = cachedDetail.settings;
     let openConflict = null;
-    let qrActivities = [];
+    let qrActivities = null;
+    let loadingActivity = false;
     let approvalLink = null;
     let detailHydrationStarted = false;
     let productLoadPromise = null;
@@ -911,7 +913,6 @@ export const renderInvoiceDetail = async ({ id }) => {
             invoice = await qrService.ensureInvoiceToken(invoice);
         }
         invoice.invoiceQrDataUrl = await qrService.generateQrDataUrl(invoice, 300);
-        invoiceController.getCachedInvoice(invoice.id);
     } catch (qrError) {
         console.error('Invoice QR preparation failed.', qrError);
         stopInvoicePreparationProgress();
@@ -1042,13 +1043,6 @@ export const renderInvoiceDetail = async ({ id }) => {
                 })
                 .catch(error => {
                     console.warn("Could not load invoice conflict state.", error);
-                }),
-            qrActivityService.getByInvoiceId(invoice.id)
-                .then(activities => {
-                    qrActivities = activities || [];
-                })
-                .catch(error => {
-                    console.warn("Could not load QR activity for invoice.", error);
                 }),
             invoiceController.loadApprovalLink(invoice.id)
                 .then(link => {
@@ -1919,7 +1913,9 @@ export const renderInvoiceDetail = async ({ id }) => {
                 </div>
             </div>
             ${renderCustomerApprovalSection(approvalLink)}
-            ${renderQrActivityTimeline(qrActivities)}
+            <div id="invoice-activity" class="no-print">${qrActivities ? renderQrActivityTimeline(qrActivities) :
+                '<button type="button" class="btn btn-secondary" id="load-invoice-activity" style="display:block;margin:0 auto 28px">' +
+                (loadingActivity ? 'Loading QR activity...' : 'View QR activity') + '</button>'}</div>
 
             <style>
                 #invoice-doc-container::-webkit-scrollbar { display: none; }
@@ -2154,6 +2150,27 @@ export const renderInvoiceDetail = async ({ id }) => {
 
             // Event Listeners
             bindBrowserPrintActions();
+            document.getElementById('load-invoice-activity')?.addEventListener('click', async event => {
+                if (loadingActivity) return;
+                loadingActivity = true;
+                event.currentTarget.disabled = true;
+                event.currentTarget.textContent = 'Loading QR activity...';
+                try {
+                    qrActivities = await qrActivityService.getByInvoiceId(invoice.id, { throwOnError: true });
+                } catch (error) {
+                    console.warn('Could not load QR activity.', error);
+                } finally {
+                    loadingActivity = false;
+                }
+                if (!isCurrentPrintView()) return;
+                const panel = document.getElementById('invoice-activity');
+                if (panel && qrActivities) panel.innerHTML = renderQrActivityTimeline(qrActivities);
+                else if (panel) {
+                    const retry = panel.querySelector('button');
+                    retry.disabled = false;
+                    retry.textContent = 'Retry loading QR activity';
+                }
+            });
             document.getElementById('lang-en')?.addEventListener('click', () => { currentLang = 'en'; refreshBody(); });
             document.getElementById('lang-ru')?.addEventListener('click', () => { currentLang = 'ru'; refreshBody(); });
 

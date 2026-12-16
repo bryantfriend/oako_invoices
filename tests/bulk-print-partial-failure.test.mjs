@@ -148,6 +148,9 @@ test('Windows Quick Print skips raster capture and keeps incomplete invoices vis
     assert.equal(result.nativePrint, true);
     assert.equal(result.invoiceCount, 1);
     assert.equal(nativeRecords[0].id, 'cached');
+    assert.equal(nativeOptions.preparedLanguage, 'en');
+    assert.equal(nativeOptions.preparedPages.length, 1);
+    assert.equal(nativeOptions.preparedPages[0][0], 'cached');
     assert.equal(nativeOptions.autoPrint, false);
     assert.equal(nativeOptions.layout, 'two-up-portrait');
     assert.equal(nativeOptions.skippedInvoices.length, 1);
@@ -161,4 +164,19 @@ test('Windows delivery run stops before printing when a selected invoice cannot 
     await assert.rejects(h.context.generateCombinedPdf(['cached', 'invalid'], 'full', {}, { deliveryRun: true }), /Delivery run stopped before printing/);
     assert.equal(h.context.isGenerationActive(), false);
     assert.equal(h.opened(), 0);
+});
+
+test('two-up encodes the rotated page once and draws both copies', function() {
+    const h = harness([]);
+    let rotations = 0;
+    let encodes = 0;
+    h.context.createRotatedHalfCanvas = () => {
+        rotations++;
+        return { toDataURL() { encodes++; return 'jpeg'; } };
+    };
+    const page = {};
+    h.context.addTwoUpSheet(h.context.createPdf(), page, page, false);
+    assert.equal(rotations, 1);
+    assert.equal(encodes, 1);
+    assert.deepEqual(h.sheets, [['jpeg', 'jpeg']]);
 });

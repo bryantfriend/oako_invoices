@@ -452,14 +452,15 @@ async function fetchInvoicesData() {
     var owner = getCurrentOwnerKey();
     var groups = await Promise.all([
         invoiceService.getWorkingInvoices(),
+        getOrderRowsForInvoicePrintStatus(),
         settingsService.getInvoiceSettings().catch(function() {
             return {};
         })
     ]);
     if (owner !== getCurrentOwnerKey()) throw new Error('Account changed while loading invoices.');
     var invoices = groups[0] || [];
-    var settings = groups[1] || {};
-    var orderRows = await getOrderRowsForInvoicePrintStatus();
+    var settings = groups[2] || {};
+    var orderRows = groups[1];
     var orders = orderRows || await orderService.getOrdersForInvoicePrintStatus(invoices);
     if (owner !== getCurrentOwnerKey()) throw new Error('Account changed while loading invoice print status.');
     var records = applyInvoicePrintStatus(invoices, orders);
@@ -1181,6 +1182,18 @@ var publicStoreApi = {
 
     getInvoicesSnapshot: function() {
         return getSnapshot('invoices');
+    },
+
+    getInvoiceDetailSnapshot: function(id) {
+        ensureOwner();
+        var state = sessionDataStore.invoices;
+        if (!state.loaded) return null;
+        var record = state.records.find(function(row) { return row.id === id; });
+        var settings = state.extras && state.extras.invoiceSettings;
+        return {
+            invoice: record ? cloneRecord(record) : null,
+            settings: settings ? cloneRecord(settings) : null
+        };
     },
 
     getKnownInvoiceRecords: function() {

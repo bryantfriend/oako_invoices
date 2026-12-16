@@ -200,14 +200,16 @@ async function applyLocalInvoiceOverlays(invoices) {
     const byId = {};
     mergeById(byId, invoices);
 
-    const localSnapshots = await offlineQueueService.getLocalInvoiceSnapshots();
+    const [localSnapshots, conflicts] = await Promise.all([
+        offlineQueueService.getLocalInvoiceSnapshots(),
+        conflictService.getOpenConflicts()
+    ]);
     const localIds = Object.keys(localSnapshots);
     for (let index = 0; index < localIds.length; index += 1) {
         const id = localIds[index];
         byId[id] = Object.assign({}, byId[id] || {}, localSnapshots[id]);
     }
 
-    const conflicts = await conflictService.getOpenConflicts();
     for (let conflictIndex = 0; conflictIndex < conflicts.length; conflictIndex += 1) {
         const conflict = conflicts[conflictIndex];
         if (conflict.entityType === 'invoice') {

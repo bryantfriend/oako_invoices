@@ -85,11 +85,17 @@ function createPrintManager(options) {
     async function fileJob(job, payload, profile) {
         if (!profile.folder) throw new Error('Choose a PDF folder in Windows print settings first.');
         if (job.filedPath) return job.filedPath;
-        var pdf = await job.window.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageSize: profile.paperSize, margins: { top: 0, bottom: 0, left: 0, right: 0 } });
         var now = new Date();
         var day = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
         var directory = path.join(profile.folder, day);
-        await fs.mkdir(directory, { recursive: true });
+        var [render, folder] = await Promise.allSettled([
+            job.window.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageSize: profile.paperSize, margins: { top: 0, bottom: 0, left: 0, right: 0 } }),
+            fs.mkdir(directory, { recursive: true })
+        ]);
+        // Keep the job busy until Chromium finishes even if the destination fails.
+        if (render.status === 'rejected') throw render.reason;
+        if (folder.status === 'rejected') throw folder.reason;
+        var pdf = render.value;
         var label = safeFilePart(payload.label);
         // Exclusive creation preserves older invoices, even when a job is reopened or reprinted.
         for (var index = 0; index < 100; index += 1) {

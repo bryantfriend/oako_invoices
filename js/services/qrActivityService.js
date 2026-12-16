@@ -28,7 +28,7 @@ export const qrActivityService = {
         }
     },
 
-    async getByInvoiceId(invoiceId) {
+    async getByInvoiceId(invoiceId, options) {
         if (!invoiceId) return [];
 
         try {
@@ -38,6 +38,7 @@ export const qrActivityService = {
                 .map(doc => ({ id: doc.id, ...doc.data() }))
                 .sort((a, b) => getTime(b.createdAt) - getTime(a.createdAt));
         } catch (error) {
+            if (options?.throwOnError) throw error;
             console.warn('Could not load QR activity timeline.', error);
             return [];
         }

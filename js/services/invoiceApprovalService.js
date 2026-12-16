@@ -7,6 +7,7 @@ import {
     query,
     where,
     limit,
+    orderBy,
     setDoc,
     updateDoc,
     addDoc,
@@ -17,6 +18,7 @@ import {
 const APPROVAL_LINK_COLLECTION = 'invoiceApprovalLinks';
 const NOTIFICATION_COLLECTION = 'notifications';
 const DEFAULT_EXPIRATION_HOURS = 24;
+let retryApprovalIndexAt = 0;
 
 function getTime(value) {
     if (!value) {
@@ -156,12 +158,19 @@ export const invoiceApprovalService = {
             return null;
         }
 
-        const approvalQuery = query(
-            collection(db, APPROVAL_LINK_COLLECTION),
-            where('invoiceId', '==', invoiceId),
-            limit(25)
-        );
-        const snapshot = await getDocs(approvalQuery);
+        const links = collection(db, APPROVAL_LINK_COLLECTION);
+        const match = where('invoiceId', '==', invoiceId);
+        if (Date.now() >= retryApprovalIndexAt) {
+            try {
+                const latest = await getDocs(query(links, match, orderBy('createdAt', 'desc'), limit(1)));
+                return latest.docs.length ? mapApprovalSnapshot(latest.docs[0]) : null;
+            } catch (error) {
+                if (error.code !== 'failed-precondition' || !/index/i.test(error.message)) throw error;
+                // Avoid retrying an unavailable composite index on every navigation.
+                retryApprovalIndexAt = Date.now() + 5 * 60 * 1000;
+            }
+        }
+        const snapshot = await getDocs(query(links, match, limit(25)));
         const approvalLinks = snapshot.docs.map(mapApprovalSnapshot).filter(Boolean).sort(sortNewestApprovalLink);
         return approvalLinks[0] || null;
     },
