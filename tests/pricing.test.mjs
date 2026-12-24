@@ -1,3 +1,4 @@
+import { buildInvoiceItemFromProduct } from '../js/ICF/Stages/Processors/Invoices/invoiceEditHelpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -7,6 +8,7 @@ import {
     clearPriceOverrideFromItem,
     getProductPriceByMode,
     normalizeOrderItemPricing,
+    priceInvoiceItem,
     repriceOrderItem
 } from '../js/core/pricing.js';
 
@@ -84,4 +86,22 @@ test('totals use unitPrice and old price-only items remain compatible', function
     const newItem = normalizeOrderItemPricing({ productId: 'new', unitPrice: 5, quantity: 2, priceMode: 'business' });
     assert.equal(oldItem.unitPrice, 10);
     assert.deepEqual(calculateOrderTotals([oldItem, newItem]), { subtotal: 40, totalAmount: 40 });
+});
+
+test('invoices convert mixed baskets to business prices and preserve explicit overrides', () => {
+    const bread = buildPricedOrderItemFromProduct({ businessPrice: 92, price: 120 }, 'business', 3);
+    const granola = buildPricedOrderItemFromProduct({ businessPrice: 380, price: 449 }, 'retail', 2);
+    const lines = [bread, granola].map(priceInvoiceItem);
+    assert.deepEqual(lines.map(line => line.priceMode), ['business', 'business']);
+    assert.equal(calculateOrderTotals(lines).subtotal, 1036);
+    assert.equal(priceInvoiceItem(applyPriceOverrideToItem(granola, 350)).unitPrice, 350);
+    assert.throws(() => priceInvoiceItem({ name: 'Granola', price: 449, priceMode: 'retail' }), /Granola needs a Business Price/);
+});
+
+test('invoice editor adds products at business prices only', () => {
+    const added = buildInvoiceItemFromProduct({ id: 'granola', price: 449, businessPrice: 380 }, 2);
+    assert.equal(added.price, 380);
+    assert.equal(added.priceMode, 'business');
+    assert.equal(added.total, 760);
+    assert.throws(() => buildInvoiceItemFromProduct({ price: 449 }, 1), /Business Price/);
 });

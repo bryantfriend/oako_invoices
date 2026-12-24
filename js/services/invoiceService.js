@@ -25,7 +25,7 @@ import { conflictService } from "./conflictService.js";
 import { dataIntegrityService } from "./dataIntegrityService.js";
 import { logCollectionError } from "../core/firestoreDiagnostics.js";
 import { getDocsWithCache } from "../core/firestoreRead.js";
-import { calculateOrderTotals, getOrderItemUnitPrice, normalizeOrderItemPricing } from "../core/pricing.js";
+import { priceInvoiceItem, calculateOrderTotals, getOrderItemUnitPrice, normalizeOrderItemPricing } from "../core/pricing.js";
 import {
     canEditInvoiceDate,
     canEditInvoiceItems,
@@ -378,9 +378,7 @@ export const RestoreArchivedInvoiceIntent = {
 };
 
 function buildInvoicePayload(order, settings, customer, orderId, adjustments, invoiceNumber, secureToken, metadata) {
-    const invoiceItems = (order.items || []).map(function(item) {
-        return normalizeOrderItemPricing(item);
-    });
+    const invoiceItems = (order.items || []).map(priceInvoiceItem);
     const orderTotals = calculateOrderTotals(invoiceItems);
     const subtotal = orderTotals.subtotal;
     const taxRate = adjustments.taxRate !== undefined ? adjustments.taxRate : settings.defaultTaxRate;
@@ -1352,9 +1350,7 @@ export const invoiceService = {
     buildInvoiceFromOrder(invoice, order, options = {}) {
         const invoiceHasItems = Array.isArray(invoice.items) && invoice.items.length > 0;
         const sourceItems = options.preserveInvoiceItems && invoiceHasItems ? invoice.items : (order.items || []);
-        const items = sourceItems.map(function(item) {
-            return normalizeOrderItemPricing(item);
-        });
+        const items = sourceItems.map(options.preserveInvoiceItems && invoiceHasItems ? normalizeOrderItemPricing : priceInvoiceItem);
         const totals = calculateOrderTotals(items);
         const subtotal = totals.subtotal;
 

@@ -1,4 +1,4 @@
-import { getOrderItemUnitPrice, normalizeOrderItemPricing } from "../../../../core/pricing.js";
+import { buildPricedOrderItemFromProduct, getOrderItemUnitPrice, normalizeOrderItemPricing } from "../../../../core/pricing.js";
 function safeNumber(value, fallback) {
   var number = Number(value);
   if (Number.isFinite(number)) {
@@ -109,7 +109,7 @@ function normalizeInvoiceItemsForEditing(invoice) {
 }
 
 function buildInvoiceItemFromProduct(product, quantity) {
-  var source = product || {};
+  var source = { ...product, ...buildPricedOrderItemFromProduct(product, 'business', quantity) };
   var itemQuantity = safeNumber(quantity, 1);
   var price = getOrderItemUnitPrice(source);
   var displayName = source.displayName || source.name || source.name_en || source.name_ru || source.name_kg || source.title || "Product";

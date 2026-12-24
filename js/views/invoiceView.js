@@ -1,3 +1,4 @@
+import { tryGetProductPriceByMode } from '../core/pricing.js';
 import { preparePrintSettings, waitForPaymentImage, getPreparedLogo, resolvePrintSettings, decodeLogo } from '../services/invoiceBranding.js';
 import { withOvenLoading, startOvenLoading } from '../components/ovenLoading.js';
 import { layoutView } from "./layoutView.js";
@@ -1019,7 +1020,10 @@ export const renderInvoiceDetail = async ({ id }) => {
                 return [];
             });
         }
-        allProducts = await productLoadPromise;
+        allProducts = (await productLoadPromise).map(product => {
+            const business = tryGetProductPriceByMode(product, 'business');
+            return { ...product, price: business.ok ? business.price : null };
+        });
         return allProducts;
     }
 
@@ -1378,7 +1382,7 @@ export const renderInvoiceDetail = async ({ id }) => {
                     <strong style="display: block; font-size: 13px; color: var(--color-gray-900);">${escapeHtml(product.displayName || product.name || 'Product')}</strong>
                     <small style="color: var(--color-gray-500);">${escapeHtml(product.name_ru || product.name_en || '')}</small>
                 </span>
-                <span style="font-weight: 900; color: var(--color-primary-700);">${formatCurrency(product.price || 0)}</span>
+                <span style="font-weight: 900; color: var(--color-primary-700);">${product.price == null ? 'Business price required' : formatCurrency(product.price)}</span>
             </button>
         `).join('');
     }
@@ -1388,6 +1392,10 @@ export const renderInvoiceDetail = async ({ id }) => {
     }
 
     function addProductToInvoiceDraft(invoiceDraft, product, quantity = 1) {
+        if (product.price == null) {
+            notificationService.error('Set a Business Price before adding this product.');
+            return invoiceDraft;
+        }
         const addQuantity = safeNumber(quantity, 1);
         if (addQuantity <= 0) {
             return invoiceDraft;
@@ -1459,7 +1467,7 @@ export const renderInvoiceDetail = async ({ id }) => {
                 .some(value => String(value || '').toLowerCase().includes(term));
         });
         const productOptions = filteredProducts.map(product => `
-            <option value="${escapeAttribute(product.id)}">${escapeHtml(product.displayName || product.name || 'Product')} - ${escapeHtml(formatCurrency(product.price || 0))}</option>
+            <option value="${escapeAttribute(product.id)}">${escapeHtml(product.displayName || product.name || 'Product')} - ${escapeHtml(product.price == null ? 'Business price required' : formatCurrency(product.price))}</option>
         `).join('');
 
         return `
@@ -1628,7 +1636,7 @@ export const renderInvoiceDetail = async ({ id }) => {
                 });
                 select.disabled = filteredProducts.length === 0;
                 select.innerHTML = filteredProducts.length
-                    ? filteredProducts.map(product => `<option value="${escapeAttribute(product.id)}">${escapeHtml(product.displayName || product.name || 'Product')} - ${escapeHtml(formatCurrency(product.price || 0))}</option>`).join('')
+                    ? filteredProducts.map(product => `<option value="${escapeAttribute(product.id)}">${escapeHtml(product.displayName || product.name || 'Product')} - ${escapeHtml(product.price == null ? 'Business price required' : formatCurrency(product.price))}</option>`).join('')
                     : '<option value="">No products found</option>';
             };
 

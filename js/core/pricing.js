@@ -448,3 +448,14 @@ export function clearPriceOverrideFromItem(item) {
         priceMode: normalized.selectedBasePriceMode
     }), normalized.selectedBasePriceMode);
 }
+
+export function priceInvoiceItem(item) {
+    const line = normalizeOrderItemPricing(item);
+    if (line.priceOverridden || line.priceMode === ORDER_PRICE_MODES.BUSINESS && line.originalBusinessPrice == null) {
+        return { ...line, selectedBasePriceMode: ORDER_PRICE_MODES.BUSINESS };
+    }
+    if (line.originalBusinessPrice == null || line.originalBusinessPrice === '') {
+        throw new Error((line.name || line.productName || 'Product') + ' needs a Business Price. Update the catalog and re-add the item or enter an override.');
+    }
+    return repriceOrderItem(line, ORDER_PRICE_MODES.BUSINESS);
+}

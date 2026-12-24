@@ -3,7 +3,7 @@ import { layoutView } from "./layoutView.js";
 import { Modal } from "../components/modal.js";
 import { LoadingSkeleton } from "../components/loadingSkeleton.js";
 import { notificationService } from "../core/notificationService.js";
-import { buildPricedOrderItemFromProduct, normalizeDefaultOrderPriceMode } from "../core/pricing.js";
+import { buildPricedOrderItemFromProduct, priceInvoiceItem, snapshotProductPrices } from "../core/pricing.js";
 import {
     buildDailyOrderProductColumns,
     getDailyOrderRowQuantities,
@@ -324,11 +324,10 @@ function getProductCategoryId(product) {
 }
 
 function addProductToDraft(product, state, draft) {
-    var priceMode = normalizeDefaultOrderPriceMode(draft.selectedPriceMode || state.settings.defaultOrderPriceMode);
     try {
-        draft.items.push(buildPricedOrderItemFromProduct(product, priceMode, 1));
+        draft.items.push(buildPricedOrderItemFromProduct(product, 'business', 1));
     } catch (error) {
-        draft.items.push(buildPricedOrderItemFromProduct(product, 'retail', 1));
+        notificationService.error(error.message);
     }
 }
 
@@ -525,10 +524,16 @@ function openOrderEditor(container, state, sourceOrder) {
         customerName: source.customerName || '',
         orderDate: getOrderDateKey(source) || state.selectedDate,
         notes: source.notes || '',
-        selectedPriceMode: source.selectedPriceMode || state.settings.defaultOrderPriceMode || 'retail',
+        selectedPriceMode: 'business',
         status: source.status || 'draft',
         items: (Array.isArray(source.items) ? source.items : []).map(function(item) {
-            return Object.assign({}, item);
+            const line = Object.assign({}, item);
+            if (!line.priceOverridden && line.priceMode !== 'business' && line.originalBusinessPrice == null) {
+                const product = (state.products || []).find(p => p.id && p.id === line.productId);
+                if (product) line.originalBusinessPrice = snapshotProductPrices(product).originalBusinessPrice;
+            }
+            // Keep unresolved rows editable so the user can remove or replace them.
+            return line.originalBusinessPrice == null ? line : priceInvoiceItem(line);
         })
     };
     var editorState = { saving: false };
@@ -590,6 +595,12 @@ function openOrderEditor(container, state, sourceOrder) {
             }
             if (!draft.orderDate) {
                 notificationService.error('Choose an order date.');
+                return;
+            }
+            try {
+                draft.items = draft.items.map(priceInvoiceItem);
+            } catch (error) {
+                notificationService.error(error.message);
                 return;
             }
             if (!draft.items.length) {

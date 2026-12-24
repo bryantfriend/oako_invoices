@@ -11,10 +11,9 @@ import {
     buildPricedOrderItemFromProduct,
     calculateOrderTotals,
     clearPriceOverrideFromItem,
-    normalizeDefaultOrderPriceMode,
+    priceInvoiceItem,
     normalizeOrderItemPricing,
     ORDER_PRICE_MODES,
-    repriceOrderItem,
     snapshotProductPrices,
     toFinitePrice,
     tryGetProductPriceByMode
@@ -252,8 +251,7 @@ export const renderCreateOrder = async (params, routeContext) => {
     console.info('[CREATE_ORDER] categories source=' + (dependencySources.categories || 'unavailable'));
     console.info('[CREATE_ORDER] settings source=' + (dependencySources.settings || 'default'));
     console.info('[CREATE_ORDER] form ready ms=' + (Date.now() - dependencyStartedAt));
-    let selectedPriceMode = normalizeDefaultOrderPriceMode(invoiceSettings.defaultOrderPriceMode);
-    console.info('[PRICING] defaultOrderPriceMode loaded: ' + selectedPriceMode);
+    const selectedPriceMode = ORDER_PRICE_MODES.BUSINESS;
     let selectedItems = []; // { productId, name, unitPrice, priceMode, quantity, imageUrl }
     let repeatOrderDraft = null;
     try {
@@ -354,11 +352,7 @@ export const renderCreateOrder = async (params, routeContext) => {
                         <div style="display: flex; justify-content: space-between; gap: var(--space-3); align-items: center; flex-wrap: wrap; margin-bottom: var(--space-4); padding: var(--space-3); background: var(--color-gray-50); border: 1px solid var(--color-gray-100); border-radius: var(--radius-md);">
                             <div>
                                 <label style="display: block; font-weight: 800; color: var(--color-gray-900); margin-bottom: 2px;">Price Type</label>
-                                <small style="color: var(--color-gray-500);">Changing this updates non-overridden items in this order.</small>
-                            </div>
-                            <div id="order-price-mode-selector" style="display: inline-flex; gap: 6px; padding: 4px; background: white; border: 1px solid var(--color-gray-200); border-radius: 8px;">
-                                <button type="button" class="btn btn-sm price-mode-btn" data-price-mode="retail">Retail</button>
-                                <button type="button" class="btn btn-sm price-mode-btn" data-price-mode="business">Business</button>
+                                <small style="color: var(--color-gray-500);">Invoices use business prices unless manually overridden.</small>
                             </div>
                         </div>
                         <div id="items-list" style="display: flex; flex-direction: column; min-height: 100px;"></div>
@@ -422,7 +416,7 @@ export const renderCreateOrder = async (params, routeContext) => {
 
                 <div style="text-align: right;">
                     <div style="font-weight: 800; color: var(--color-gray-900);">${formatCurrency(item.unitPrice || item.price || 0)}</div>
-                    <small style="color: var(--color-gray-500);">${item.priceMode === ORDER_PRICE_MODES.OVERRIDE ? 'Custom' : (item.priceMode === ORDER_PRICE_MODES.BUSINESS ? 'Business' : 'Retail')}</small>
+                    <small style="color: var(--color-gray-500);">${item.priceMode === ORDER_PRICE_MODES.OVERRIDE ? 'Custom' : (item.priceMode === ORDER_PRICE_MODES.BUSINESS ? 'Business' : 'Business price required')}</small>
                 </div>
 
                 <div class="order-line-subtotal" style="text-align: right; font-weight: 600;">
@@ -527,7 +521,7 @@ export const renderCreateOrder = async (params, routeContext) => {
             return;
         }
 
-        const normalizedItems = normalizeOrderItems(lastItems);
+        const normalizedItems = normalizeOrderItems(lastItems).map(prepareDraftItem);
         const total = normalizedItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
         panel.classList.add('active');
         panel.innerHTML = `
@@ -698,39 +692,21 @@ export const renderCreateOrder = async (params, routeContext) => {
         return user && user.uid ? user.uid : null;
     };
 
-    const updatePriceModeButtons = () => {
-        document.querySelectorAll('.price-mode-btn').forEach(button => {
-            const active = button.dataset.priceMode === selectedPriceMode;
-            button.classList.toggle('btn-primary', active);
-            button.classList.toggle('btn-secondary', !active);
-        });
-    };
-
-    const switchOrderPriceMode = (mode) => {
-        const nextMode = normalizeDefaultOrderPriceMode(mode);
-        selectedPriceMode = nextMode;
-        const skipped = [];
-        selectedItems = selectedItems.map(item => {
-            try {
-                return repriceOrderItem(item, nextMode);
-            } catch (error) {
-                skipped.push(item.name || item.productName || 'Product');
-                return normalizeOrderItemPricing(item);
+    const prepareDraftItem = item => {
+        const line = normalizeOrderItemPricing(item);
+        if (!line.priceOverridden && line.priceMode !== 'business' && line.originalBusinessPrice == null) {
+            const product = products.find(p => p.id && p.id === line.productId);
+            if (product) line.originalBusinessPrice = snapshotProductPrices(product).originalBusinessPrice;
+            if (line.originalBusinessPrice == null) {
+                notificationService.error(line.name + ' needs a Business Price. Re-add it or enter an override.');
+                return line;
             }
-        });
-        updatePriceModeButtons();
-        console.info('[PRICING] create order price mode selected: ' + selectedPriceMode);
-        console.info('[PRICING] totals recalculated');
-        renderItems();
-        if (skipped.length) {
-            notificationService.error('Some items do not have a Business Price and were not changed.');
-            return;
         }
-        notificationService.success('Updated non-overridden items to ' + (nextMode === ORDER_PRICE_MODES.BUSINESS ? 'Business Price.' : 'Retail Price.'));
+        return priceInvoiceItem(line);
     };
 
-    const addProductToDraft = (product, mode) => {
-        const selectedMode = normalizeDefaultOrderPriceMode(mode || selectedPriceMode);
+    const addProductToDraft = product => {
+        const selectedMode = selectedPriceMode;
         try {
             selectedItems.push(buildPricedOrderItemFromProduct(product, selectedMode, 1));
             console.info('[PRICING] product added with priceMode: ' + selectedMode);
@@ -752,17 +728,11 @@ export const renderCreateOrder = async (params, routeContext) => {
             content: '<p style="margin-bottom: 12px; color: var(--color-gray-700);">This product does not have a Business Price.</p>' +
                 '<div style="display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap;">' +
                 '<button type="button" class="btn btn-secondary" id="missing-price-cancel">Cancel</button>' +
-                '<button type="button" class="btn btn-secondary" id="missing-price-retail">Use Retail Price for this item</button>' +
                 '<button type="button" class="btn btn-primary" id="missing-price-override">Enter Override Price</button>' +
                 '</div>'
         });
         modal.open();
         document.getElementById('missing-price-cancel').addEventListener('click', function() { modal.close(); });
-        document.getElementById('missing-price-retail').addEventListener('click', function() {
-            addProductToDraft(product, ORDER_PRICE_MODES.RETAIL);
-            modal.close();
-            renderItems();
-        });
         document.getElementById('missing-price-override').addEventListener('click', function() {
             modal.close();
             const baseItem = buildOrderItemShellForOverride(product);
@@ -773,7 +743,6 @@ export const renderCreateOrder = async (params, routeContext) => {
 
     const buildOrderItemShellForOverride = (product) => {
         const snapshots = snapshotProductPrices(product);
-        const retailResult = tryGetProductPriceByMode(product, ORDER_PRICE_MODES.RETAIL);
         const displayName = product.displayName || product.name || product.name_en || 'Product';
         return normalizeOrderItemPricing({
             productId: product.id || product.productId || '',
@@ -786,8 +755,8 @@ export const renderCreateOrder = async (params, routeContext) => {
             quantity: 1,
             imageUrl: product.imageUrl || '',
             weight: product.weight || '',
-            unitPrice: retailResult.ok ? retailResult.price : 0,
-            price: retailResult.ok ? retailResult.price : 0,
+            unitPrice: 0,
+            price: 0,
             priceMode: selectedPriceMode,
             selectedBasePriceMode: selectedPriceMode,
             originalRetailPrice: snapshots.originalRetailPrice,
@@ -813,7 +782,7 @@ export const renderCreateOrder = async (params, routeContext) => {
                 '<div class="input-group"><label>Business Price</label><input class="input" value="' + (item.originalBusinessPrice !== null && item.originalBusinessPrice !== undefined ? formatCurrency(item.originalBusinessPrice) : 'Unset') + '" disabled></div>',
                 '</div>',
                 '<div class="input-group"><label>Current Price</label><input class="input" value="' + formatCurrency(item.unitPrice || item.price || 0) + '" disabled></div>',
-                '<div class="input-group"><label>New Unit Price</label><input id="override-unit-price" class="input" type="number" min="0" step="0.01" value="' + (item.overridePrice !== null && item.overridePrice !== undefined ? item.overridePrice : item.unitPrice || item.price || 0) + '" required><small id="override-price-error" style="display: none; color: var(--color-destructive);">Price must be a number greater than or equal to 0.</small></div>',
+                '<div class="input-group"><label>New Unit Price</label><input id="override-unit-price" class="input" type="number" min="0" step="0.01" value="' + (options.removeOnCancel ? '' : item.overridePrice !== null && item.overridePrice !== undefined ? item.overridePrice : item.unitPrice || item.price || 0) + '" required><small id="override-price-error" style="display: none; color: var(--color-destructive);">Price must be a number greater than or equal to 0.</small></div>',
                 '<div class="input-group"><label>Reason, optional</label><textarea id="override-reason" class="input" rows="2">' + escapeHtml(item.overrideReason || '') + '</textarea></div>',
                 '</form>'
             ].join(''),
@@ -1089,7 +1058,7 @@ export const renderCreateOrder = async (params, routeContext) => {
     // Initial Render Items & Default Date
     setTimeout(() => {
         if (repeatOrderDraft?.items?.length) {
-            selectedItems = normalizeOrderItems(repeatOrderDraft.items);
+            selectedItems = normalizeOrderItems(repeatOrderDraft.items).map(prepareDraftItem);
             notificationService.success(`Repeated order loaded for ${repeatOrderDraft.customerName || 'customer'}.`);
         }
         renderItems();
@@ -1101,12 +1070,7 @@ export const renderCreateOrder = async (params, routeContext) => {
         initializeWorkflow();
     }, 0);
 
-    updatePriceModeButtons();
-    document.querySelectorAll('.price-mode-btn').forEach(button => {
-        button.addEventListener('click', (event) => {
-            switchOrderPriceMode(event.currentTarget.dataset.priceMode);
-        });
-    });
+
 
     document.getElementById('add-item-btn').addEventListener('click', openProductPicker);
 
@@ -1308,11 +1272,10 @@ export const renderCreateOrder = async (params, routeContext) => {
                 document.getElementById('customerName').value = draft.customerName || '';
                 document.getElementById('orderDate').value = draft.orderDate;
                 document.getElementById('notes').value = draft.notes || '';
-                selectedPriceMode = draft.selectedPriceMode || selectedPriceMode;
-                selectedItems = (draft.items || []).map(normalizeOrderItemPricing);
-                renderItems(); updatePriceModeButtons();
+                selectedItems = (draft.items || []).map(prepareDraftItem);
+                renderItems();
             },
-            setItems: function(items) { selectedItems = items.map(normalizeOrderItemPricing); renderItems(); },
+            setItems: function(items) { selectedItems = items.map(prepareDraftItem); renderItems(); },
             reset: function() {
                 document.getElementById('customerName').value = '';
                 document.getElementById('notes').value = '';

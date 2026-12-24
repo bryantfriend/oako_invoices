@@ -1,3 +1,4 @@
+import { priceInvoiceItem } from '../core/pricing.js';
 import { orderService } from './orderService.js';
 import { invoiceService } from './invoiceService.js';
 import sessionDataStore from './sessionDataStore.js';
@@ -40,7 +41,11 @@ function invoiceEntrySignature(source) {
 }
 
 async function save(draft, session) {
-    var record = normalizeWorkflowOrder(draft);
+    var record = normalizeWorkflowOrder({
+        ...draft,
+        selectedPriceMode: 'business',
+        items: draft.items.filter(item => Number(item.quantity) > 0).map(priceInvoiceItem)
+    });
     var settings = await settingsService.getInvoiceSettings();
     record.storeId = settings.storeId || settings.companyId || 'KORG';
     var id = draft.orderId;
