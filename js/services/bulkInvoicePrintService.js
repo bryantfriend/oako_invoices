@@ -1,4 +1,4 @@
-import { preparePrintSettings, decodeLogo } from './invoiceBranding.js';
+import { preparePrintSettings, waitForPaymentImage, decodeLogo } from './invoiceBranding.js';
 import { settingsService } from './settingsService.js';
 import sessionDataStore from "./sessionDataStore.js";
 import { invoiceService } from "./invoiceService.js";
@@ -66,6 +66,7 @@ function getPageSize(pdf) {
 }
 
 function waitForImage(image) {
+    if (image.alt === 'Payment QR') return waitForPaymentImage(image);
     if (image.complete && image.naturalWidth > 0) {
         if (typeof image.decode === 'function') {
             return image.decode().catch(function() {
@@ -325,7 +326,7 @@ function buildFilename(count, layout) {
     return 'Kyrgyz-Organics-Invoices-' + date + '-' + count + '-' + suffix + '.pdf';
 }
 
-function openPdfBlob(pdf, filename, previewWindow, images, layout, settings) {
+function openPdfBlob(pdf, filename, previewWindow, images, layout, settings, warning) {
     if (!previewWindow || previewWindow.closed) {
         throw new Error('The print-preview tab was closed before the PDF was ready.');
     }
@@ -354,7 +355,7 @@ function openPdfBlob(pdf, filename, previewWindow, images, layout, settings) {
             section{margin:0;width:100%;max-width:none;height:99.9vh;aspect-ratio:auto}
             section+section{break-before:page}}
         </style></head><body><header><button disabled onclick="print()">Print</button>
-        <a>Download PDF</a><span>${images.length} ${images.length === 1 ? 'sheet' : 'sheets'}</span>
+        <a>Download PDF</a><span>${images.length} ${images.length === 1 ? 'sheet' : 'sheets'} ${escapeHtml(warning)}</span>
         </header><main></main></body></html>`);
     doc.close();
     // The preview owns the URL until it closes, even if the app reloads.
@@ -400,7 +401,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         // One lookup step, three steps per order (prepare, QR, render), one output step.
         var totalSteps = 2 + invoices.length * 3;
 
-        var settings = await settingsService.getInvoiceSettings({ refresh: true });
+        var settings = await settingsService.getInvoiceSettings({ forPrint: true });
         var filename = buildFilename(invoices.length, layout);
         var desktopPrinting = typeof window !== 'undefined' && window.desktopApp && options && options.previewWindow;
         var pdf = desktopPrinting ? null : createPdf(settings, filename);
@@ -409,6 +410,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         var includedInvoices = [];
         var preparedPages = [];
         var brandingJob = new Map();
+        var warnings = new Set();
         var sheetImages = [];
         var printLanguage = context && context.language ? context.language : 'en';
         var invoiceIndex = 0;
@@ -445,9 +447,11 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                 emitProgress(options, invoiceIndex, invoices.length, 'Generating QR code', getInvoiceLabel(invoice), (2 + invoiceIndex * 3) / totalSteps * 100);
                 invoice = await prepareInvoiceQr(invoice);
                 emitProgress(options, invoiceIndex, invoices.length, 'Rendering printable pages', getInvoiceLabel(invoice), (3 + invoiceIndex * 3) / totalSteps * 100);
+                var printable = await preparePrintSettings(invoice, settings, brandingJob);
+                if (printable.printWarning) warnings.add(printable.printWarning);
                 var pages = buildInvoicePrintPages({
                     invoice: invoice,
-                    settings: await preparePrintSettings(invoice, settings, brandingJob),
+                    settings: printable,
                     language: printLanguage,
                     currentPage: 1,
                     scale: 1,
@@ -526,7 +530,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
             });
         }
         pdf.setProperties({ title: filename });
-        var opened = openPdfBlob(pdf, filename, options ? options.previewWindow : null, sheetImages, layout, settings);
+        var opened = openPdfBlob(pdf, filename, options ? options.previewWindow : null, sheetImages, layout, settings, Array.from(warnings).join(' '));
         console.info('[BULK_PRINT] completed', {
             invoiceCount: completedInvoices,
             layout: layout,

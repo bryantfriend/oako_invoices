@@ -138,6 +138,7 @@ function renderInvoicePage(invoice, settings, language, pageItems, pageNumber, t
                     ${logoUrl ? `<img class="invoice-company-logo" src="${logoUrl}" alt="Company logo unavailable" style="display:block;width:auto;height:auto;max-width:180px;max-height:62px;margin-bottom:5px;">` : ''}
                     <strong style="display:block;color:#162319;font-size:16px;line-height:1.15;font-weight:800;overflow-wrap:anywhere;">${escapeHtml(settings.companyName || 'Company name unavailable')}</strong>
                     <div style="font-size:11px;color:#5a7052;margin-top:4px;line-height:1.35;">${escapeHtml(settings.address || '')}<br>${escapeHtml(settings.phone || '')}</div>
+                    ${settings.printWarning ? `<div style="font-size:10px;font-weight:bold;color:#222;">${escapeHtml(settings.printWarning)}</div>` : ''}
                 </div>
                 <div style="text-align:center;">
                     <div style="display:inline-block;padding:8px;background:#fff;border:2px solid #2e4a23;border-radius:10px;">
@@ -191,7 +192,7 @@ function renderInvoicePage(invoice, settings, language, pageItems, pageNumber, t
                     <div>
                         <div style="font-size:9px;font-weight:800;text-transform:uppercase;color:#5a7052;">${t('print_notes', language)}</div>
                         <div style="font-size:11px;color:#5a7052;line-height:1.5;margin-top:6px;">${escapeHtml(getNotes(settings, language))}</div>
-                        <div style="font-size:10px;line-height:1.55;margin-top:8px;background:#fafbf9;border:1px solid #ebf0e9;border-radius:6px;padding:10px;">${renderBankInfo(settings.bankInfo || '')}</div>
+                        <div style="font-size:10px;line-height:1.55;margin-top:8px;background:#fafbf9;border:1px solid #ebf0e9;border-radius:6px;padding:10px;">${renderBankInfo(settings.bankInfo || 'Bank details unavailable. Verify payment instructions with the seller.')}</div>
                         ${invoice.notes ? `<div style="font-size:10px;margin-top:7px;"><strong>Invoice note:</strong> ${escapeHtml(invoice.notes)}</div>` : ''}
                         <div style="display:flex;gap:28px;margin-top:22px;font-size:10px;"><span>Prepared by: ____________________</span><span>Customer signature: ____________________</span></div>
                     </div>

@@ -17,9 +17,18 @@ test('current settings, intentional removal, account isolation and historical re
         assert.deepEqual(branding.resolvePrintSettings(old, current), old.settings);
     }
     assert.equal(JSON.stringify(old), before);
-    await assert.rejects(branding.preparePrintSettings({settings:sample}, {__fromFallback:true}), /Company name/);
-    await assert.rejects(branding.preparePrintSettings({}, {...bakery,...sample}), /banking/);
-    await assert.rejects(branding.preparePrintSettings({}, {...bakery, logoUrl:'invalid'}), /logo unavailable/);
+    const empty = await branding.preparePrintSettings({settings:sample}, {__fromFallback:true});
+    assert.match(empty.printWarning,/company name.*bank details/);
+    const safe = await branding.preparePrintSettings({}, {...bakery,...sample});
+    assert.equal(safe.bankInfo,undefined);
+    assert.equal(safe.phone,undefined);
+    assert.match(safe.printWarning,/phone.*bank details/);
+    const recovered = await branding.preparePrintSettings({settings:bakery}, sample);
+    assert.equal(recovered.bankInfo,bakery.bankInfo);
+    assert.equal(recovered.phone,bakery.phone);
+    const failed = await branding.preparePrintSettings(old, {...bakery,logoUrl:'invalid'});
+    assert.equal(failed.logoUrl,'');
+    assert.match(failed.printWarning,/logo/);
 });
 
 test('template keeps the company visible without an image on every translated page', async function() {
@@ -133,8 +142,8 @@ test('slow logo waits for decoding, refreshes on URL change and survives offline
     module = await loadModule('js/services/invoiceBranding.js',mocks,globals);
     assert.equal((await module.preparePrintSettings({},updated)).logoUrl,next.logoUrl);
     assert.equal(requests,2);
-    await assert.rejects(module.preparePrintSettings({},first),/logo unavailable/);
-    await assert.rejects(module.preparePrintSettings({}, {...updated,companyId:'other'}),/logo unavailable/);
+    assert.equal((await module.preparePrintSettings({},first)).logoUrl,'');
+    assert.equal((await module.preparePrintSettings({}, {...updated,companyId:'other'})).logoUrl,'');
 });
 
 test('switching users cannot replay the previous account cache or pending edits', async function(){

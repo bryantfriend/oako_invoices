@@ -275,7 +275,7 @@ export const settingsService = {
         }
         if (owner !== ownerId()) throw new Error('Account changed while loading invoice settings.');
         if (cached && (cached.__fromFallback || containsSampleData(cached))) cached = null;
-        if ((cached && options && options.preferCachedDependencies) || !offlineStatusService.isOnline()) {
+        if ((cached && options && (options.preferCachedDependencies || options.forPrint)) || !offlineStatusService.isOnline()) {
             return restoreSettings(cached);
         }
 
@@ -285,7 +285,7 @@ export const settingsService = {
 
             // Give Firestore more time before assuming settings are unavailable.
             const timeoutPromise = new Promise((_, reject) => {
-                timeoutId = setTimeout(() => reject(new Error('Settings fetch timeout')), 30000);
+                timeoutId = setTimeout(() => reject(new Error('Settings fetch timeout')), options && options.forPrint ? 4000 : 30000);
             });
             const snap = await Promise.race([getDoc(docRef), timeoutPromise]);
 

@@ -1,4 +1,4 @@
-import { preparePrintSettings, decodeLogo } from './invoiceBranding.js';
+import { preparePrintSettings, waitForPaymentImage, decodeLogo } from './invoiceBranding.js';
 import { settingsService } from './settingsService.js';
 import { startPrintWindowLoading, buildOvenWaitingDocument } from '../components/ovenLoading.js';
 import { buildInvoicePrintPages } from './invoicePrintTemplate.js';
@@ -90,6 +90,7 @@ async function waitForPrintAssets(popup) {
     var images = Array.from(popup.document.images);
     await Promise.all(
         images.map(function (image) {
+            if (image.alt === 'Payment QR') return waitForPaymentImage(image);
             if (image.classList.contains('invoice-company-logo')) return decodeLogo(image);
             if (image.complete) {
                 if (image.naturalWidth > 0) return Promise.resolve();
@@ -126,7 +127,7 @@ export async function showNativeInvoicePrint(popup, invoices, settings, options)
     var records = [];
     var brandingJob = new Map();
     try {
-        if (!safeOptions.preparedPages) settings = await settingsService.getInvoiceSettings({ refresh: true });
+        if (!safeOptions.preparedPages) settings = await settingsService.getInvoiceSettings({ forPrint: true });
         var desktopProfile = window.desktopApp ? await window.desktopApp.getPrintSettings() : null;
         for (var index = 0; index < invoices.length; index += 1) {
             var invoice = Object.assign({}, invoices[index]);

@@ -126,16 +126,20 @@ test('individual full-page printing waits for afterprint and blocks duplicate pr
     var qr = { complete: true, naturalWidth: 132 };
     var context = vm.createContext({
         settingsService: { getInvoiceSettings: async function() { return {}; } },
-        preparePrintSettings: async function() { return {}; },
+        preparePrintSettings: (await import('../js/services/invoiceBranding.js')).preparePrintSettings,
         invoice: {}, liveSettings: {}, refreshBody: function() {},
         printInProgress: false, is2UpMode: false,
         document: { querySelectorAll: function() { return [qr, qr]; }, querySelector: function() { return qr; }, fonts: { ready: Promise.resolve() } },
         window: { addEventListener: function(event, callback) { handlers[event] = callback; }, removeEventListener: function(event) { delete handlers[event]; }, print: function() { calls += 1; } },
         requestAnimationFrame: function(callback) { callback(); }, setTimeout: function(callback) { timers.push(callback); },
-        notificationService: { error: function(message) { assert.fail(message); } }, console: console
+        notificationService: {
+            show: function(message) { assert.match(message, /company name.*bank details/); },
+            error: function(message) { assert.fail(message); }
+        }, console: console
     });
     vm.runInContext(section(source, '            const printWithAfterprint =', "            document.getElementById('btn-print-portrait')") + '\nglobalThis.printJob = printWithAfterprint;', context);
     await context.printJob(function() { finished += 1; });
+    assert.match(context.liveSettings.printWarning, /company name.*bank details/);
     timers.forEach(function(callback) { callback(); });
     assert.equal(finished, 0, 'No elapsed-time fallback may remove the duplicate pages');
     await context.printJob(function() { finished += 1; });

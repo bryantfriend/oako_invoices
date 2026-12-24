@@ -161,6 +161,38 @@ async function run() {
         await native.pdf({path:output+'/native.pdf',preferCSSPageSize:true,printBackground:false});
         assert.equal(downloads,1);
         console.log('Native print and offline 50-page batch OK');
+        await page.evaluate(async function degradedPrint() {
+            const { showNativeInvoicePrint } = await import('/js/services/nativeInvoicePrintService.js');
+            const { bulkInvoicePrintService } = await import('/js/services/bulkInvoicePrintService.js');
+            const invoice = {id:'older',orderId:'older',invoiceNumber:'INV-2026-000001',secureToken:'test',items:[]};
+            window.company = {companyName:'Old bakery',phone:'+996 700 123 456',bankInfo:'SWIFT KGZBBBBB',
+                logoUrl:'https://invoice.test/gone.png', paymentQrImageUrl:'https://invoice.test/gone-qr.png'};
+            const preview=window.open('about:blank');
+            await showNativeInvoicePrint(preview,[invoice],window.company,{layout:'full',autoPrint:false});
+            const text=preview.document.body.innerText;
+            if (!text.includes('Old bakery') || !text.includes('Payment QR unavailable') ||
+                !text.includes('Unavailable:') || /KGZBBBBB|700 123 456/.test(text)) throw Error(text);
+            let attempts=0;
+            preview.print=function interceptPrint(){attempts++;};
+            preview.document.querySelector('#job-print').click();
+            if(attempts!==1) throw Error('Native print button failed');
+            preview.close();
+            for (const layout of ['full','two-up-portrait']) {
+                const popup=window.open('about:blank');
+                const job=await bulkInvoicePrintService.generateCombinedPdf(['older'],layout,{},{
+                    previewWindow:popup,invoiceSnapshots:[invoice]
+                });
+                if (!job.blob.size || !popup.document.querySelector('header').innerText.includes('Unavailable:')) throw Error('Missing PDF or warning');
+                const button=popup.document.querySelector('button');
+                await Promise.all(Array.from(popup.document.images,function decode(img){return img.decode();}));
+                if(button.disabled) throw Error('Disabled PDF print button');
+                popup.print=function interceptPrint(){attempts++;};
+                button.click();
+                popup.close();
+            }
+            if(attempts!==3) throw Error('PDF print button failed');
+        });
+        console.log('Offline print buttons with missing images and legacy sample settings OK');
     } finally {
         await browser.close();
     }

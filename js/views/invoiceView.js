@@ -1,4 +1,4 @@
-import { preparePrintSettings, getPreparedLogo, resolvePrintSettings, decodeLogo } from '../services/invoiceBranding.js';
+import { preparePrintSettings, waitForPaymentImage, getPreparedLogo, resolvePrintSettings, decodeLogo } from '../services/invoiceBranding.js';
 import { withOvenLoading, startOvenLoading } from '../components/ovenLoading.js';
 import { layoutView } from "./layoutView.js";
 import { invoiceController } from "../controllers/invoiceController.js";
@@ -2467,10 +2467,12 @@ export const renderInvoiceDetail = async ({ id }) => {
                 };
                 window.addEventListener('afterprint', finish, { once: true });
                 try {
-                    liveSettings = await preparePrintSettings(invoice, await settingsService.getInvoiceSettings({ refresh: true }));
+                    liveSettings = await preparePrintSettings(invoice, await settingsService.getInvoiceSettings({ forPrint: true }));
+                    if (liveSettings.printWarning) notificationService.show(liveSettings.printWarning, 'info', 8000);
                     refreshBody();
                     const printableImages = Array.from(document.querySelectorAll('#invoice-doc-container img'));
                     await Promise.all(printableImages.map(function(image) {
+                        if (image.alt === 'Payment QR') return waitForPaymentImage(image);
                         if (image.classList && image.classList.contains('invoice-company-logo')) return decodeLogo(image);
                         if (image.complete && image.naturalWidth > 0) {
                             return typeof image.decode === 'function' ? image.decode().catch(function() { return undefined; }) : Promise.resolve();

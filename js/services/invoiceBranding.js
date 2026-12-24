@@ -13,16 +13,21 @@ export function resolvePrintSettings(invoice, current) {
     var snapshot = invoice.settings || {};
     var saved = snapshot.__fromFallback ? {} : snapshot;
     var live = current && !current.__fromFallback ? current : {};
+    if (live.__fromCache && containsSampleData(live) && !live.__pendingSync && saved.companyName) live = {};
     var savedCompany = saved.storeId || saved.companyId;
     var liveCompany = live.storeId || live.companyId;
     if (savedCompany && liveCompany && savedCompany !== liveCompany) {
         live = {};
     }
-    if (live.__fromCache && containsSampleData(live) && !live.__pendingSync) live = {};
-    var settings = Object.assign({}, saved, live);
-    // Old releases persisted these placeholders in snapshots and cached rows.
-    if (String(settings.phone || '').replace(/\s/g, '') === '+996700123456') settings.phone = '';
-    if (/KG12346712345789901|KGZBBBBB/.test(settings.bankInfo)) settings.bankInfo = '';
+    // Discard individual placeholders without losing other configured fields.
+    // Explicit empty values still override older invoice fields.
+    var settings = {};
+    for (var source of [saved, live]) {
+        var fields = Object.assign({}, source);
+        if (containsSampleData({ phone: fields.phone })) delete fields.phone;
+        if (containsSampleData({ bankInfo: fields.bankInfo })) delete fields.bankInfo;
+        Object.assign(settings, fields);
+    }
     return settings;
 }
 
@@ -38,6 +43,23 @@ export async function decodeLogo(image) {
     if (!image.naturalWidth || !image.naturalHeight) throw new Error('Empty company logo.');
 }
 
+// An unavailable payment image must not prevent printing the invoice QR.
+// Never replace a configured payment destination with a different one.
+export async function waitForPaymentImage(image) {
+    var timer;
+    try {
+        await Promise.race([decodeLogo(image), new Promise(function limit(resolve, reject) {
+            timer = setTimeout(function timeout() {
+                reject(new Error('Payment QR timed out.'));
+            }, 6000);
+        })]);
+    } catch (error) {
+        image.parentElement.textContent = 'Payment QR unavailable';
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function loadImage(url) {
     var image = new Image();
     image.crossOrigin = 'anonymous';
@@ -47,7 +69,7 @@ async function loadImage(url) {
         await Promise.race([decodeLogo(image), new Promise(function limit(resolve, reject) {
             timer = setTimeout(function timeout() {
                 reject(new Error('Company logo timed out.'));
-            }, 20000);
+            }, 6000);
         })]);
         return image;
     } finally {
@@ -105,28 +127,24 @@ export function getPreparedLogo(settings, file) {
 
 export async function preparePrintSettings(invoice, current, job = new Map()) {
     var settings = resolvePrintSettings(invoice, current);
-    if (!String(settings.companyName || '').trim()) {
-        throw new Error('Company name unavailable. Check Invoice Settings before printing.');
-    }
-    if (containsSampleData(current || {}) && !current.__fromFallback && !current.__fromCache) {
-        throw new Error('Replace sample phone or banking details in Invoice Settings before printing.');
-    }
-    if (!String(settings.bankInfo || '').trim()) {
-        throw new Error('Missing or sample banking details. Check Invoice Settings before printing.');
-    }
-    if (!String(settings.phone || '').trim() || !String(settings.address || '').trim()) {
-        var warning = 'Company address or phone missing for ' + settings.companyName + '. Print with the missing fields blank?';
-        if (!job.has(warning)) job.set(warning, window.confirm(warning));
-        if (!job.get(warning)) throw new Error('Check company contact details in Invoice Settings before printing.');
-    }
+    var missing = [];
+    if (!String(settings.companyName || '').trim()) missing.push('company name');
+    if (!String(settings.address || '').trim()) missing.push('address');
+    if (!String(settings.phone || '').trim()) missing.push('phone');
+    if (!String(settings.bankInfo || '').trim()) missing.push('bank details');
+
+    // Optional branding cannot strand a print job. Clear the failed URL explicitly
+    // so the template's snapshot merge cannot bring it back.
     if (settings.logoUrl) {
         try {
             var key = JSON.stringify([settings.storeId || settings.companyId, settings.logoUrl]);
             if (!job.has(key)) job.set(key, getPreparedLogo(settings));
             settings.logoUrl = await job.get(key);
         } catch (error) {
-            throw new Error('Company logo unavailable. Reconnect or re-upload the logo in Invoice Settings before printing.');
+            settings.logoUrl = '';
+            missing.push('logo');
         }
     }
+    if (missing.length) settings.printWarning = 'Unavailable: ' + missing.join(', ') + '.';
     return settings;
 }
