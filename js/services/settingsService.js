@@ -1,4 +1,5 @@
-import { db } from "../core/firebase.js";
+import { getPreparedLogo, containsSampleData } from './invoiceBranding.js';
+import { db, auth } from "../core/firebase.js";
 import {
     doc,
     getDoc,
@@ -22,20 +23,36 @@ const SETTINGS_CACHE_KEY = `${COLLECTION}:${DOCUMENT_ID}`;
 const PENDING_SETTINGS_WRITE_KEY = 'kyrgyz-organics-pending-write:settings:invoice_config';
 const SETTINGS_WRITE_TIMEOUT_MS = 15000;
 let invoiceSettingsCache = null;
+let memoryOwner = '';
+
+function ownerId() {
+    return auth && auth.currentUser ? auth.currentUser.uid : 'anonymous';
+}
+
+export function invoiceSettingsCacheKey() {
+    return SETTINGS_CACHE_KEY + ':' + ownerId();
+}
+
+function selectOwner() {
+    var owner = ownerId();
+    if (memoryOwner !== owner) {
+        invoiceSettingsCache = null;
+        memoryOwner = owner;
+    }
+    return owner;
+}
+
+function pendingKey() {
+    return PENDING_SETTINGS_WRITE_KEY + ':' + ownerId();
+}
 
 export const DEFAULT_INVOICE_SETTINGS = {
-    companyName: 'Kyrgyz Organics',
-    address: 'Republic of Kyrgyzstan',
-    phone: '+996 700 123 456',
-    website: 'kyrgyz-organics.com',
-    bankInfo: 'Bank of Kyrgyzstan,\nKyrgyzz Organics Ltd, KG12346712345789901\nAccount To: KG12346712345789901\nSWIFT: KGZBBBBB',
     qrText: 'https://kyrgyz-organics.com/pay',
     paymentQrImageUrl: './Payment QR Code.png',
     defaultTaxRate: 0,
     defaultCostPercent: 0,
     defaultInvoiceDateOffsetDays: 0,
     invoiceItemsPerPage: 7,
-    logoUrl: '',
     footerText: 'Thanks for supporting sustainable agriculture!',
     courierPin: '23456',
     approvalLinkExpirationHours: 24,
@@ -103,7 +120,8 @@ function readPendingSettingsWrite() {
     }
 
     try {
-        const raw = localStorage.getItem(PENDING_SETTINGS_WRITE_KEY);
+        // Preserve unsent 2.87 writes for this installation's shared invoice_config.
+        const raw = localStorage.getItem(pendingKey()) || localStorage.getItem(PENDING_SETTINGS_WRITE_KEY);
         return raw ? JSON.parse(raw) : null;
     } catch (error) {
         console.warn('[settings] Could not read pending settings write.', error);
@@ -117,7 +135,7 @@ function writePendingSettingsWrite(data) {
         return;
     }
 
-    localStorage.setItem(PENDING_SETTINGS_WRITE_KEY, JSON.stringify({
+    localStorage.setItem(pendingKey(), JSON.stringify({
         data,
         savedAt: new Date().toISOString()
     }));
@@ -126,6 +144,7 @@ function writePendingSettingsWrite(data) {
 function clearPendingSettingsWrite() {
     const localStorage = getLocalStorage();
     if (localStorage) {
+        localStorage.removeItem(pendingKey());
         localStorage.removeItem(PENDING_SETTINGS_WRITE_KEY);
     }
 }
@@ -164,63 +183,100 @@ function withSettingsWriteTimeout(promise) {
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timeoutId));
 }
 
+function checkSettingsWrite(data) {
+    if (!data || data.__fromFallback || containsSampleData(data)) {
+        throw new Error('Replace sample invoice information before saving.');
+    }
+}
+
+function warmLogo(settings) {
+    if (settings.logoUrl && !settings.__fromFallback) {
+        getPreparedLogo(settings).catch(function unavailable() {
+            console.warn('Invoice logo unavailable for offline use.');
+        });
+    }
+}
+
 function cacheInvoiceSettings(normalized, pendingSync = false) {
     invoiceSettingsCache = {
         ...DEFAULT_INVOICE_SETTINGS,
+        ...invoiceSettingsCache,
         ...normalized,
+        __fromCache: false,
         __fromFallback: false,
         __pendingSync: pendingSync
     };
-    writeCachedRows(SETTINGS_CACHE_KEY, [invoiceSettingsCache]);
+    writeCachedRows(invoiceSettingsCacheKey(), [invoiceSettingsCache]);
+    warmLogo(invoiceSettingsCache);
     return invoiceSettingsCache;
 }
 
 function applyPendingSettings(settings) {
     const pendingWrite = readPendingSettingsWrite();
-    if (!pendingWrite || !pendingWrite.data) {
+    if (!pendingWrite || !pendingWrite.data || pendingWrite.data.__fromFallback || containsSampleData(pendingWrite.data)) {
         return settings;
     }
 
     invoiceSettingsCache = {
         ...settings,
         ...pendingWrite.data,
+        __fromFallback: false,
         __pendingSync: true,
         __pendingSavedAt: pendingWrite.savedAt || ''
     };
-    writeCachedRows(SETTINGS_CACHE_KEY, [invoiceSettingsCache]);
+    writeCachedRows(invoiceSettingsCacheKey(), [invoiceSettingsCache]);
     return invoiceSettingsCache;
 }
 
 async function writeInvoiceSettingsToServer(normalized) {
+    var owner = selectOwner();
+    var pending = readPendingSettingsWrite();
+    checkSettingsWrite(normalized);
     const docRef = doc(db, COLLECTION, DOCUMENT_ID);
     await withSettingsWriteTimeout(setDoc(docRef, {
         ...normalized,
         updatedAt: serverTimestamp()
     }, { merge: true }));
+    if (owner !== ownerId()) return;
+    var latest = readPendingSettingsWrite();
+    if (latest && (!pending || latest.savedAt !== pending.savedAt)) return;
     clearPendingSettingsWrite();
     return cacheInvoiceSettings(normalized, false);
 }
 
+function restoreSettings(cached) {
+    var settings = applyPendingSettings({
+        ...DEFAULT_INVOICE_SETTINGS, ...cached, __fromFallback: !cached, __fromCache: Boolean(cached)
+    });
+    if (cached) invoiceSettingsCache = settings;
+    warmLogo(settings);
+    return settings;
+}
+
 export const settingsService = {
     async getInvoiceSettings(options) {
-        if (invoiceSettingsCache) {
+        var owner = selectOwner();
+        var refresh = options && options.refresh;
+        if (!refresh && invoiceSettingsCache && !invoiceSettingsCache.__fromCache) {
             return applyPendingSettings(invoiceSettingsCache);
         }
-
-        if (options && options.preferCachedDependencies) {
-            var savedSettings = (await readCachedRowsAsync(SETTINGS_CACHE_KEY))[0];
-            if (savedSettings) {
-                return applyPendingSettings({ ...DEFAULT_INVOICE_SETTINGS, ...savedSettings, __fromFallback: false, __fromCache: true });
+        var cached = invoiceSettingsCache;
+        if (cached && containsSampleData(cached)) cached = null;
+        if (!cached) {
+            try {
+                cached = (await readCachedRowsAsync(invoiceSettingsCacheKey()))[0];
+                if (!cached && !offlineStatusService.isOnline()) {
+                    // Before 2.88 the public company document had a single shared cache.
+                    cached = (await readCachedRowsAsync(SETTINGS_CACHE_KEY))[0];
+                }
+            } catch (error) {
+                console.warn('Could not read cached settings.', error);
             }
         }
-
-        if (!offlineStatusService.isOnline()) {
-            const cachedSettings = (await readCachedRowsAsync(SETTINGS_CACHE_KEY))[0];
-            if (cachedSettings) {
-                invoiceSettingsCache = applyPendingSettings({ ...DEFAULT_INVOICE_SETTINGS, ...cachedSettings, __fromFallback: false, __fromCache: true });
-                return invoiceSettingsCache;
-            }
-            return applyPendingSettings({ ...DEFAULT_INVOICE_SETTINGS, __fromFallback: true });
+        if (owner !== ownerId()) throw new Error('Account changed while loading invoice settings.');
+        if (cached && (cached.__fromFallback || containsSampleData(cached))) cached = null;
+        if ((cached && options && options.preferCachedDependencies) || !offlineStatusService.isOnline()) {
+            return restoreSettings(cached);
         }
 
         let timeoutId;
@@ -233,30 +289,54 @@ export const settingsService = {
             });
             const snap = await Promise.race([getDoc(docRef), timeoutPromise]);
 
-            invoiceSettingsCache = snap.exists()
-                ? { ...DEFAULT_INVOICE_SETTINGS, ...snap.data(), __fromFallback: false }
-                : { ...DEFAULT_INVOICE_SETTINGS, __fromFallback: false };
-            invoiceSettingsCache = applyPendingSettings(invoiceSettingsCache);
-            writeCachedRows(SETTINGS_CACHE_KEY, [invoiceSettingsCache]);
+            if (owner !== ownerId()) throw new Error('Account changed while loading invoice settings.');
+            if (snap.metadata && snap.metadata.fromCache && (cached || !snap.exists())) {
+                return restoreSettings(cached);
+            }
+            if (!snap.exists()) {
+                return restoreSettings(cached || {});
+            }
+            var data = snap.data();
+            if (cached && cached.companyName && data.companyName === undefined && Object.keys(data).length === 0) {
+                return restoreSettings(cached);
+            }
+            invoiceSettingsCache = applyPendingSettings({
+                ...DEFAULT_INVOICE_SETTINGS, ...data, __fromFallback: false,
+                __fromCache: Boolean(snap.metadata && snap.metadata.fromCache)
+            });
+            if (!containsSampleData(invoiceSettingsCache)) {
+                writeCachedRows(invoiceSettingsCacheKey(), [invoiceSettingsCache]);
+                warmLogo(invoiceSettingsCache);
+            }
             this.flushPendingInvoiceSettings().catch(error => {
                 console.warn('[settings] Pending settings sync failed.', error);
             });
             return invoiceSettingsCache;
         } catch (error) {
-            const cachedSettings = (await readCachedRowsAsync(SETTINGS_CACHE_KEY))[0];
-            if (cachedSettings) {
-                invoiceSettingsCache = applyPendingSettings({ ...DEFAULT_INVOICE_SETTINGS, ...cachedSettings, __fromFallback: false, __fromCache: true });
-                return invoiceSettingsCache;
-            }
-            console.warn("Failed to fetch settings, using defaults.", error);
-            return applyPendingSettings({ ...DEFAULT_INVOICE_SETTINGS, __fromFallback: true });
+            if (owner !== ownerId()) throw error;
+            console.warn('Invoice settings request failed.', error);
+            return restoreSettings(cached);
         } finally {
             clearTimeout(timeoutId);
         }
     },
 
     async updateInvoiceSettings(data) {
-        const normalized = normalizeInvoiceSettings(data);
+        var owner = selectOwner();
+        checkSettingsWrite(data);
+        var previous = readPendingSettingsWrite();
+        var existing = previous && previous.data;
+        if (existing && existing.__fromFallback) existing = null;
+        var changes = Object.assign({}, existing, data);
+        checkSettingsWrite(changes);
+        const normalized = normalizeInvoiceSettings(changes);
+        // Uploads are patches. A stale form must never resave unrelated fields.
+        Object.keys(normalized).forEach(function retainSuppliedFields(key) {
+            if (!Object.hasOwn(changes, key)) delete normalized[key];
+        });
+        Object.keys(normalized).forEach(function removeLocalFlags(key) {
+            if (key.startsWith('__')) delete normalized[key];
+        });
 
         if (!offlineStatusService.isOnline()) {
             writePendingSettingsWrite(normalized);
@@ -268,7 +348,7 @@ export const settingsService = {
             await writeInvoiceSettingsToServer(normalized);
             return { ok: true, pending: false };
         } catch (error) {
-            if (!isTransientSettingsWriteError(error)) {
+            if (owner !== ownerId() || !isTransientSettingsWriteError(error)) {
                 throw error;
             }
             writePendingSettingsWrite(normalized);
@@ -279,16 +359,19 @@ export const settingsService = {
 
     async flushPendingInvoiceSettings() {
         const pendingWrite = readPendingSettingsWrite();
-        if (!pendingWrite || !pendingWrite.data || !offlineStatusService.isOnline()) {
+        if (!pendingWrite || !pendingWrite.data || pendingWrite.data.__fromFallback || containsSampleData(pendingWrite.data) || !offlineStatusService.isOnline()) {
             return false;
         }
 
-        await writeInvoiceSettingsToServer(normalizeInvoiceSettings(pendingWrite.data));
+        await writeInvoiceSettingsToServer(pendingWrite.data);
         return true;
     },
 
     async uploadLogo(file) {
-        return this.uploadImageAsset(file, 'brand', 'logo');
+        selectOwner();
+        var url = await this.uploadImageAsset(file, 'brand', 'logo');
+        await getPreparedLogo(Object.assign({}, invoiceSettingsCache, { logoUrl: url }), file);
+        return url;
     },
 
     async uploadPaymentQrImage(file) {

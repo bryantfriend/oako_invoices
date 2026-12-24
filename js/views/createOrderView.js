@@ -4,7 +4,7 @@ import { getLocalDateKey } from '../services/operationsPlanningService.js';
 import { layoutView } from "./layoutView.js";
 import { createOrderController } from "../controllers/createOrderController.js";
 import { productService } from "../services/productService.js";
-import { settingsService } from "../services/settingsService.js";
+import { settingsService, invoiceSettingsCacheKey } from "../services/settingsService.js";
 import { authService } from "../core/authService.js";
 import {
     applyPriceOverrideToItem,
@@ -148,7 +148,7 @@ async function loadCreateOrderDependenciesOnce() {
         readCachedRowsAsync('products:all').catch(function() { return []; }),
         readCachedRowsAsync('categories:all').catch(function() { return []; }),
         readCachedRowsAsync('customers:all').catch(function() { return []; }),
-        readCachedRowsAsync('settings:invoice_config').catch(function() { return []; })
+        readCachedRowsAsync(invoiceSettingsCacheKey()).catch(function() { return []; })
     ]);
 
     products = normalizeCreateOrderProducts(cachedRows[0]);

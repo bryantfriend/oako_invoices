@@ -1,3 +1,5 @@
+import { preparePrintSettings, decodeLogo } from './invoiceBranding.js';
+import { settingsService } from './settingsService.js';
 import { startPrintWindowLoading, buildOvenWaitingDocument } from '../components/ovenLoading.js';
 import { buildInvoicePrintPages } from './invoicePrintTemplate.js';
 import { qrService } from './qrService.js';
@@ -88,6 +90,7 @@ async function waitForPrintAssets(popup) {
     var images = Array.from(popup.document.images);
     await Promise.all(
         images.map(function (image) {
+            if (image.classList.contains('invoice-company-logo')) return decodeLogo(image);
             if (image.complete) {
                 if (image.naturalWidth > 0) return Promise.resolve();
                 return Promise.reject(
@@ -121,7 +124,9 @@ export async function showNativeInvoicePrint(popup, invoices, settings, options)
     var started = Date.now();
     var pages = [];
     var records = [];
+    var brandingJob = new Map();
     try {
+        if (!safeOptions.preparedPages) settings = await settingsService.getInvoiceSettings({ refresh: true });
         var desktopProfile = window.desktopApp ? await window.desktopApp.getPrintSettings() : null;
         for (var index = 0; index < invoices.length; index += 1) {
             var invoice = Object.assign({}, invoices[index]);
@@ -132,7 +137,7 @@ export async function showNativeInvoicePrint(popup, invoices, settings, options)
             var language = i18n.getLanguage();
             var prepared = safeOptions.preparedLanguage === language && safeOptions.preparedPages?.[index];
             var invoicePages = prepared || buildInvoicePrintPages({
-                invoice: invoice, settings: settings, language: language, showAllPages: true
+                invoice: invoice, settings: await preparePrintSettings(invoice, settings, brandingJob), language: language, showAllPages: true
             });
             for (var page of invoicePages) pages.push(page);
         }

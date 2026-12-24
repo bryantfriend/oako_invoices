@@ -93,6 +93,8 @@ test('Quick Print renders two copies of each invoice page for single, odd, even 
             setDrawColor: function() {}, setLineDashPattern: function() {}, line: function() {}
         };
         var context = vm.createContext({
+            settingsService: { getInvoiceSettings: async function() { return {}; } },
+            preparePrintSettings: async function() { return {}; },
             generationActive: false, activeOperationId: 0,
             loadPrintableInvoices: async function() { return invoices; }, validateInvoice: function() {},
             createPdf: function() { return pdf; }, getPageSize: function() { return { width: 210, height: 297 }; },
@@ -123,6 +125,9 @@ test('individual full-page printing waits for afterprint and blocks duplicate pr
     var timers = [];
     var qr = { complete: true, naturalWidth: 132 };
     var context = vm.createContext({
+        settingsService: { getInvoiceSettings: async function() { return {}; } },
+        preparePrintSettings: async function() { return {}; },
+        invoice: {}, liveSettings: {}, refreshBody: function() {},
         printInProgress: false, is2UpMode: false,
         document: { querySelectorAll: function() { return [qr, qr]; }, querySelector: function() { return qr; }, fonts: { ready: Promise.resolve() } },
         window: { addEventListener: function(event, callback) { handlers[event] = callback; }, removeEventListener: function(event) { delete handlers[event]; }, print: function() { calls += 1; } },

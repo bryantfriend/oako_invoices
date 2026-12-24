@@ -37,7 +37,11 @@ export const renderSettings = async () => {
         inventoryService.getInventorySettings()
     ]);
 
-    const settings = loadedSettings || {};
+    if (!loadedSettings || loadedSettings.__fromFallback) {
+        container.textContent = 'Invoice settings unavailable. Reconnect and reopen Settings before editing.';
+        return;
+    }
+    const settings = loadedSettings;
 
     const enabledCatIds = inventorySettings.enabledCategories || [];
     const savedDailyCategoryIds = Array.isArray(settings.dailyOrderCategoryIds) ? settings.dailyOrderCategoryIds : [];
@@ -71,31 +75,32 @@ export const renderSettings = async () => {
                                     <button type="button" class="btn btn-secondary" onclick="document.getElementById('logo-upload').click()">
                                         📤 Choose New Logo
                                     </button>
-                                    <input type="hidden" name="logoUrl" id="logo-url-input" value="${settings.logoUrl || ''}">
+                                    <button type="button" class="btn btn-secondary" id="remove-company-logo">Remove logo on save</button>
+                                    <input type="hidden" name="logoUrl" id="logo-url-input" value="${escapeAttribute(settings.logoUrl || '')}">
                                     <small style="color: var(--color-gray-500);">Max 5MB. Recommended: 800x400 transparent PNG.</small>
                                 </div>
                             </div>
                             <div id="logo-preview-container" style="width: 200px; height: 100px; border: 2px dashed var(--color-gray-200); border-radius: 8px; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #fff;">
-                                ${settings.logoUrl ? `<img src="${settings.logoUrl}" style="max-width: 100%; max-height: 100%;">` : '<span style="color: var(--color-gray-400); font-size: 12px;">No Logo</span>'}
+                                ${settings.logoUrl ? `<img src="${escapeAttribute(settings.logoUrl)}" style="max-width: 100%; max-height: 100%;">` : '<span style="color: var(--color-gray-400); font-size: 12px;">No Logo</span>'}
                             </div>
                         </div>
 
                         <div class="input-group">
                             <label>Company Display Name</label>
-                            <input type="text" name="companyName" value="${settings.companyName || 'Kyrgyz Organics'}" required>
+                            <input type="text" name="companyName" value="${escapeAttribute(settings.companyName || '')}" required>
                         </div>
                         <div class="input-group">
                             <label>Business Address</label>
-                            <textarea name="address" rows="2">${settings.address || ''}</textarea>
+                            <textarea name="address" rows="2">${escapeAttribute(settings.address || '')}</textarea>
                         </div>
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4);">
                             <div class="input-group">
                                 <label>Phone Number</label>
-                                <input type="tel" name="phone" value="${settings.phone || ''}">
+                                <input type="tel" name="phone" value="${escapeAttribute(settings.phone || '')}">
                             </div>
                             <div class="input-group">
                                 <label>Website</label>
-                                <input type="text" name="website" value="${settings.website || ''}">
+                                <input type="text" name="website" value="${escapeAttribute(settings.website || '')}">
                             </div>
                         </div>
                     `
@@ -129,7 +134,7 @@ export const renderSettings = async () => {
                         </div>
                         <div class="input-group">
                             <label>Bank Account / Payment Terms</label>
-                            <textarea name="bankInfo" rows="4" placeholder="Bank name, Account #, SWIFT...">${settings.bankInfo || ''}</textarea>
+                            <textarea name="bankInfo" rows="4" placeholder="Bank name, Account #, SWIFT...">${escapeAttribute(settings.bankInfo || '')}</textarea>
                         </div>
                         <div class="input-group">
                             <label>Payment QR Image</label>
@@ -301,6 +306,11 @@ export const renderSettings = async () => {
     const logoInput = document.getElementById('logo-upload');
     const logoUrlInput = document.getElementById('logo-url-input');
     const previewContainer = document.getElementById('logo-preview-container');
+    document.getElementById('remove-company-logo').addEventListener('click', function removeLogo() {
+        logoUrlInput.value = '';
+        logoInput.value = '';
+        previewContainer.textContent = 'No logo. Save settings to apply.';
+    });
     const paymentQrInput = document.getElementById('payment-qr-upload');
     const paymentQrUrlInput = document.getElementById('payment-qr-url-input');
     const paymentQrPreview = document.getElementById('payment-qr-preview-container');
@@ -321,22 +331,9 @@ export const renderSettings = async () => {
 
             // Auto-save the logo URL to settings immediately
             saveStatus.textContent = "Saving updated logo...";
-            const formData = new FormData(document.getElementById('settings-form'));
-            const data = Object.fromEntries(formData.entries());
-            data.defaultTaxRate = parseFloat(data.defaultTaxRate) || 0;
-            data.defaultCostPercent = Math.min(100, Math.max(0, parseFloat(data.defaultCostPercent) || 0));
-            data.invoiceItemsPerPage = parseInt(data.invoiceItemsPerPage, 10) || 7;
-            data.defaultInvoiceDateOffsetDays = parseInt(data.defaultInvoiceDateOffsetDays, 10) || 0;
-            data.approvalLinkExpirationHours = parseInt(data.approvalLinkExpirationHours, 10) || 24;
-            data.showQrCode = formData.get('showQrCode') === 'true';
-            data.showNotes = formData.get('showNotes') === 'true';
-            data.showFooter = formData.get('showFooter') === 'true';
-            data.syncEnabled = formData.get('syncEnabled') === 'true';
-            data.dailyOrderCategoryIds = formData.getAll('daily_order_cat');
-            data.dailyOrderProductIds = formData.getAll('daily_order_product');
-            data.dailyOrderFilterConfigured = true;
-
-            const result = await settingsController.updateSettings(data);
+            const result = await settingsController.updateSettings({ logoUrl: url });
+            if (!result) throw new Error('Image settings were not saved.');
+            settings.logoUrl = url;
             saveStatus.textContent = result && result.pending ? "Logo saved on this device. Will sync when online." : "Logo saved!";
             setTimeout(() => { if (saveStatus) saveStatus.textContent = ""; }, 3000);
 
@@ -360,22 +357,9 @@ export const renderSettings = async () => {
             paymentQrUrlInput.value = url;
             paymentQrPreview.innerHTML = `<img src="${url}" style="width: 100%; height: 100%; object-fit: contain; padding: 8px; animation: fade-in 0.3s ease;">`;
 
-            const formData = new FormData(document.getElementById('settings-form'));
-            const data = Object.fromEntries(formData.entries());
-            data.defaultTaxRate = parseFloat(data.defaultTaxRate) || 0;
-            data.defaultCostPercent = Math.min(100, Math.max(0, parseFloat(data.defaultCostPercent) || 0));
-            data.invoiceItemsPerPage = parseInt(data.invoiceItemsPerPage, 10) || 7;
-            data.defaultInvoiceDateOffsetDays = parseInt(data.defaultInvoiceDateOffsetDays, 10) || 0;
-            data.approvalLinkExpirationHours = parseInt(data.approvalLinkExpirationHours, 10) || 24;
-            data.showQrCode = formData.get('showQrCode') === 'true';
-            data.showNotes = formData.get('showNotes') === 'true';
-            data.showFooter = formData.get('showFooter') === 'true';
-            data.syncEnabled = formData.get('syncEnabled') === 'true';
-            data.dailyOrderCategoryIds = formData.getAll('daily_order_cat');
-            data.dailyOrderProductIds = formData.getAll('daily_order_product');
-            data.dailyOrderFilterConfigured = true;
-
-            const result = await settingsController.updateSettings(data);
+            const result = await settingsController.updateSettings({ paymentQrImageUrl: url });
+            if (!result) throw new Error('Image settings were not saved.');
+            settings.paymentQrImageUrl = url;
             saveStatus.textContent = result && result.pending ? "Payment QR saved on this device. Will sync when online." : "Payment QR saved!";
             setTimeout(() => { if (saveStatus) saveStatus.textContent = ""; }, 3000);
         } catch (error) {
@@ -404,6 +388,13 @@ export const renderSettings = async () => {
         data.dailyOrderProductIds = formData.getAll('daily_order_product');
         data.dailyOrderFilterConfigured = true;
 
+        // Editing a cached form must not replay older business details over a newer server edit.
+        if (settings.__fromCache) {
+            for (var key of ['companyName', 'phone', 'address', 'website', 'bankInfo', 'logoUrl', 'paymentQrImageUrl']) {
+                if (data[key] === (settings[key] || '')) delete data[key];
+            }
+        }
+
         // Extract inventory categories
         const enabledCategories = formData.getAll('inventory_cat');
 
@@ -413,6 +404,7 @@ export const renderSettings = async () => {
         ]);
 
         const settingsSaved = settingsResult !== false;
+        if (settingsSaved) Object.assign(settings, data);
         const inventorySaved = inventoryResult !== false;
         const pendingSync = Boolean((settingsResult && settingsResult.pending) || (inventoryResult && inventoryResult.pending));
         saveStatus.textContent = settingsSaved && inventorySaved

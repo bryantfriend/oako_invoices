@@ -8,8 +8,8 @@ const vendorDir = path.join(root, 'vendor');
 const tempDir = path.join(root, '.workbox');
 const bundledWorker = path.join(tempDir, 'sw-bundled.js');
 const deploymentVersion = {
-    appVersion: '2.87',
-    serviceWorkerVersion: '2.87',
+    appVersion: '2.88',
+    serviceWorkerVersion: '2.88',
     dexieSchemaVersion: 3
 };
 
@@ -102,6 +102,7 @@ async function buildServiceWorker() {
             'js/**/*.js',
             'js/**/*.mjs',
             'vendor/*.mjs',
+            'vendor/*.min.js',
             'Payment QR Code.png'
         ],
         globIgnores: [

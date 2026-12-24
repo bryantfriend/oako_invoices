@@ -540,7 +540,7 @@ export const invoiceService = {
                     return null;
                 });
             const [settings, customer, deviceId] = await Promise.all([
-                settingsService.getInvoiceSettings(),
+                safeOptions.invoiceSettings || settingsService.getInvoiceSettings({ refresh: true }),
                 customerPromise,
                 deviceIdService.getDeviceId()
             ]);

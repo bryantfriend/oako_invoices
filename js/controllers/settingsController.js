@@ -13,7 +13,7 @@ function showSaveResult(result) {
 export const settingsController = {
     async loadSettings() {
         try {
-            return await settingsService.getInvoiceSettings();
+            return await settingsService.getInvoiceSettings({ refresh: true });
         } catch (error) {
             notificationService.error(t('msg_load_fail'));
             return null;
@@ -26,7 +26,7 @@ export const settingsController = {
             showSaveResult(result);
             return result || { ok: true, pending: false };
         } catch (error) {
-            notificationService.error(t('msg_save_fail'));
+            notificationService.error(error.message || t('msg_save_fail'));
             return false;
         }
     },

@@ -62,6 +62,7 @@ test('mixed invoice lookup queries only missing orders and preserves selection o
 
 test('Quick Print settings use saved settings without a cloud read', async function() {
     var service = (await loadModule('js/services/settingsService.js', {
+        invoiceBranding: await import('../js/services/invoiceBranding.js'),
         'https://www.gstatic.com/firebasejs/10.7.1/firebase-storage.js': { getStorage: function() {} },
         firestoreRead: { readCachedRowsAsync: async function() { return [{ companyName: 'Saved bakery' }]; } },
         offlineStatusService: { offlineStatusService: { isOnline: function() { assert.fail('Saved print settings must not wait for cloud'); } } }

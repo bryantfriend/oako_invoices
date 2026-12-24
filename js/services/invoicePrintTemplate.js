@@ -1,3 +1,4 @@
+import { resolvePrintSettings } from './invoiceBranding.js';
 import { formatDate, formatCurrency } from "../core/formatters.js";
 import { t } from "../core/i18n.js";
 
@@ -51,7 +52,7 @@ function getItemName(item, language) {
 }
 
 function getSettings(invoice, settings) {
-    return Object.assign({}, invoice && invoice.settings ? invoice.settings : {}, settings || {});
+    return resolvePrintSettings(invoice, settings);
 }
 
 function paginateItems(items, itemsPerPage, language) {
@@ -132,10 +133,11 @@ function renderInvoicePage(invoice, settings, language, pageItems, pageNumber, t
 
     return `
         <div class="invoice-page${activeClass}" data-page="${pageNumber}" data-invoice-number="${invoiceNumber}" style="background:#fff;padding:30px 40px;height:296mm;width:210mm;margin:0 auto;color:#1e3318;font-family:'Inter',Arial,sans-serif;font-size:14px;line-height:1.3;position:relative;box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact;display:${displayStyle};transform:scale(${options.scale});transform-origin:top center;${positionStyle}">
-            <div style="display:grid;grid-template-columns:1fr 170px 1fr;align-items:start;gap:20px;margin-bottom:14px;min-height:166px;">
+            <div style="display:grid;grid-template-columns:minmax(0,1fr) 170px minmax(0,1fr);align-items:start;gap:20px;margin-bottom:14px;min-height:166px;">
                 <div>
-                    <div style="width:180px;min-height:42px;">${logoUrl ? `<img src="${logoUrl}" alt="Company logo" style="max-width:100%;max-height:90px;display:block;object-fit:contain;">` : '<div style="background:#ebf0e9;border-radius:6px;padding:12px;color:#5a7052;font-weight:800;">Kyrgyz Organics</div>'}</div>
-                    <div style="font-size:11px;color:#5a7052;margin-top:12px;line-height:1.5;">${escapeHtml(settings.address || 'Republic of Kyrgyzstan')}<br>${escapeHtml(settings.phone || '')}</div>
+                    ${logoUrl ? `<img class="invoice-company-logo" src="${logoUrl}" alt="Company logo unavailable" style="display:block;width:auto;height:auto;max-width:180px;max-height:62px;margin-bottom:5px;">` : ''}
+                    <strong style="display:block;color:#162319;font-size:16px;line-height:1.15;font-weight:800;overflow-wrap:anywhere;">${escapeHtml(settings.companyName || 'Company name unavailable')}</strong>
+                    <div style="font-size:11px;color:#5a7052;margin-top:4px;line-height:1.35;">${escapeHtml(settings.address || '')}<br>${escapeHtml(settings.phone || '')}</div>
                 </div>
                 <div style="text-align:center;">
                     <div style="display:inline-block;padding:8px;background:#fff;border:2px solid #2e4a23;border-radius:10px;">

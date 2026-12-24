@@ -1,3 +1,5 @@
+import { preparePrintSettings, decodeLogo } from './invoiceBranding.js';
+import { settingsService } from './settingsService.js';
 import sessionDataStore from "./sessionDataStore.js";
 import { invoiceService } from "./invoiceService.js";
 import { qrService } from "./qrService.js";
@@ -126,6 +128,12 @@ async function capturePage(pageHtml) {
         if (!qrImage || !qrImage.complete || qrImage.naturalWidth < 40) {
             throw new Error('The invoice QR image is missing or blank.');
         }
+        var logo = mounted.page.querySelector('.invoice-company-logo');
+        if (logo) {
+            await decodeLogo(logo);
+            // Keep layout in the clone and paint transparent pixels exactly once.
+            logo.style.visibility = 'hidden';
+        }
         var canvas = await window.html2canvas(mounted.page, {
             backgroundColor: '#ffffff',
             scale: 2,
@@ -140,6 +148,7 @@ async function capturePage(pageHtml) {
             windowWidth: mounted.page.scrollWidth,
             windowHeight: mounted.page.scrollHeight
         });
+        if (logo) drawHeaderImage(canvas, mounted.page, logo, true);
         drawInvoiceQrOnCapture(canvas, mounted.page, qrImage);
         return canvas;
     } finally {
@@ -148,17 +157,20 @@ async function capturePage(pageHtml) {
 }
 
 function drawInvoiceQrOnCapture(canvas, page, qrImage) {
-    // html2canvas can omit a decoded QR inside the offscreen header. Draw the
-    // prepared invoice QR directly at its measured position in the captured page.
+    drawHeaderImage(canvas, page, qrImage, false);
+}
+
+function drawHeaderImage(canvas, page, image, smooth) {
+    // html2canvas can omit decoded images inside the offscreen header.
     var pageBounds = page.getBoundingClientRect();
-    var qrBounds = qrImage.getBoundingClientRect();
+    var bounds = image.getBoundingClientRect();
     var scaleX = canvas.width / page.scrollWidth;
     var scaleY = canvas.height / page.scrollHeight;
     var context = canvas.getContext('2d');
     context.save();
     context.setTransform(1, 0, 0, 1, 0, 0);
-    context.imageSmoothingEnabled = false;
-    context.drawImage(qrImage, (qrBounds.left - pageBounds.left) * scaleX, (qrBounds.top - pageBounds.top) * scaleY, qrBounds.width * scaleX, qrBounds.height * scaleY);
+    context.imageSmoothingEnabled = smooth === true;
+    context.drawImage(image, (bounds.left - pageBounds.left) * scaleX, (bounds.top - pageBounds.top) * scaleY, bounds.width * scaleX, bounds.height * scaleY);
     context.restore();
 }
 
@@ -167,8 +179,11 @@ function addFullPage(pdf, canvas, hasPage) {
         pdf.addPage();
     }
     var size = getPageSize(pdf);
+    var scale = Math.min(size.width / canvas.width, size.height / canvas.height);
+    var width = canvas.width * scale || size.width;
+    var height = canvas.height * scale || size.height;
     var image = canvas.toDataURL ? canvas.toDataURL('image/jpeg', 1) : canvas;
-    pdf.addImage(image, 'JPEG', 0, 0, size.width, size.height, undefined, 'MEDIUM');
+    pdf.addImage(image, 'JPEG', (size.width - width) / 2, (size.height - height) / 2, width, height, undefined, 'MEDIUM');
     return image;
 }
 
@@ -192,14 +207,19 @@ function addTwoUpSheet(pdf, firstCanvas, secondCanvas, hasPage) {
     var size = getPageSize(pdf);
     var halfHeight = size.height / 2;
     var firstHalf = createRotatedHalfCanvas(firstCanvas);
+    var scale = Math.min(size.width / firstHalf.width, halfHeight / firstHalf.height);
+    var width = firstHalf.width * scale || size.width;
+    var height = firstHalf.height * scale || halfHeight;
+    var left = (size.width - width) / 2;
+    var top = (halfHeight - height) / 2;
     // jsPDF serializes a canvas on every addImage, even for identical copies.
     if (secondCanvas === firstCanvas && firstHalf.toDataURL) {
         firstHalf = firstHalf.toDataURL('image/jpeg', 1);
     }
-    pdf.addImage(firstHalf, 'JPEG', 0, 0, size.width, halfHeight, undefined, 'MEDIUM');
+    pdf.addImage(firstHalf, 'JPEG', left, top, width, height, undefined, 'MEDIUM');
     if (secondCanvas) {
         var secondHalf = secondCanvas === firstCanvas ? firstHalf : createRotatedHalfCanvas(secondCanvas);
-        pdf.addImage(secondHalf, 'JPEG', 0, halfHeight, size.width, halfHeight, undefined, 'MEDIUM');
+        pdf.addImage(secondHalf, 'JPEG', left, halfHeight + top, width, height, undefined, 'MEDIUM');
     }
     pdf.setDrawColor(220, 226, 218);
     pdf.setLineDashPattern([2, 2], 0);
@@ -327,7 +347,7 @@ function openPdfBlob(pdf, filename, previewWindow, images, layout, settings) {
         button:disabled{opacity:.5;cursor:wait}
         section{position:relative;aspect-ratio:${size.width}/${size.height};max-width:${size.width}mm;
             margin:16px auto;background:white;break-inside:avoid;overflow:hidden}
-        img{position:absolute;left:0;top:0;width:100%;height:${twoUp ? 50 : 100}%}
+        img{object-fit:contain;position:absolute;left:0;top:0;width:100%;height:${twoUp ? 50 : 100}%}
         img+img{top:50%;border-top:1px dashed #ccd6c8;box-sizing:border-box}
         @page{size:${getPaperFormat(settings)} portrait;margin:0}
         @media print{header{display:none}body{background:white}
@@ -380,7 +400,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         // One lookup step, three steps per order (prepare, QR, render), one output step.
         var totalSteps = 2 + invoices.length * 3;
 
-        var settings = context && context.settings ? context.settings : {};
+        var settings = await settingsService.getInvoiceSettings({ refresh: true });
         var filename = buildFilename(invoices.length, layout);
         var desktopPrinting = typeof window !== 'undefined' && window.desktopApp && options && options.previewWindow;
         var pdf = desktopPrinting ? null : createPdf(settings, filename);
@@ -388,6 +408,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
         var completedInvoices = 0;
         var includedInvoices = [];
         var preparedPages = [];
+        var brandingJob = new Map();
         var sheetImages = [];
         var printLanguage = context && context.language ? context.language : 'en';
         var invoiceIndex = 0;
@@ -412,7 +433,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                         return record.id === orderId;
                     }) || null;
                     var prepared = await invoiceService.preparePrintableInvoice(orderId, orderSnapshot, {
-                        source: 'orders-quick-print', preferCachedDependencies: true
+                        source: 'orders-quick-print', preferCachedDependencies: true, invoiceSettings: settings
                     });
                     invoice = prepared && prepared.data ? prepared.data.invoice : null;
                     if (invoice && invoice.id) {
@@ -426,7 +447,7 @@ async function generateCombinedPdf(orderIds, layout, context, options) {
                 emitProgress(options, invoiceIndex, invoices.length, 'Rendering printable pages', getInvoiceLabel(invoice), (3 + invoiceIndex * 3) / totalSteps * 100);
                 var pages = buildInvoicePrintPages({
                     invoice: invoice,
-                    settings: settings,
+                    settings: await preparePrintSettings(invoice, settings, brandingJob),
                     language: printLanguage,
                     currentPage: 1,
                     scale: 1,

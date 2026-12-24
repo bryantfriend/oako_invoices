@@ -1,3 +1,4 @@
+import { preparePrintSettings, getPreparedLogo, resolvePrintSettings, decodeLogo } from '../services/invoiceBranding.js';
 import { withOvenLoading, startOvenLoading } from '../components/ovenLoading.js';
 import { layoutView } from "./layoutView.js";
 import { invoiceController } from "../controllers/invoiceController.js";
@@ -1029,9 +1030,15 @@ export const renderInvoiceDetail = async ({ id }) => {
         detailHydrationStarted = true;
 
         const hydrationTasks = [
-            settingsService.getInvoiceSettings()
-                .then(settings => {
-                    liveSettings = settings || liveSettings;
+            settingsService.getInvoiceSettings({ refresh: true })
+                .then(async function hydrateBranding(settings) {
+                    if (printInProgress) return;
+                    var preview = resolvePrintSettings(invoice, settings);
+                    liveSettings = preview;
+                    if (preview.logoUrl) {
+                        var local = await getPreparedLogo(preview);
+                        if (!printInProgress && liveSettings === preview) preview.logoUrl = local;
+                    }
                 })
                 .catch(error => {
                     console.warn("Could not load live invoice settings for print.", error);
@@ -1820,10 +1827,7 @@ export const renderInvoiceDetail = async ({ id }) => {
     }
 
     const renderDocument = (lang, isCopy = false) => {
-        const hasReliableLiveSettings = liveSettings && liveSettings.__fromFallback !== true;
-        const sharedSettings = hasReliableLiveSettings
-            ? Object.assign({}, invoice.settings || {}, liveSettings)
-            : Object.assign({}, invoice.settings || {});
+        const sharedSettings = resolvePrintSettings(invoice, liveSettings);
         return buildInvoicePrintPages({
             invoice: invoice,
             settings: sharedSettings,
@@ -2395,7 +2399,9 @@ export const renderInvoiceDetail = async ({ id }) => {
 
             const printWithAfterprint = async (afterPrint) => {
                 if (printInProgress) return;
-                if (!window.desktopApp && is2UpMode) {
+                var paper = liveSettings && (liveSettings.printPaperSize || liveSettings.paperSize);
+                var otherPaper = ['letter', 'legal', 'a3', 'a5'].includes(String(paper).toLowerCase());
+                if (!window.desktopApp && (is2UpMode || otherPaper)) {
                     printInProgress = true;
                     var pdfPopup;
                     try {
@@ -2408,7 +2414,7 @@ export const renderInvoiceDetail = async ({ id }) => {
                             : Object.assign({}, invoice.settings || {});
                         await bulkInvoicePrintService.generateCombinedPdf(
                             [invoice.orderId],
-                            'two-up-portrait',
+                            is2UpMode ? 'two-up-portrait' : 'full',
                             { settings: printSettings, language: currentLang },
                             { previewWindow: pdfPopup, invoiceSnapshots: [invoice] }
                         );
@@ -2417,9 +2423,9 @@ export const renderInvoiceDetail = async ({ id }) => {
                         afterPrint();
                     } catch (error) {
                         if (pdfPopup && !pdfPopup.closed) {
-                            pdfPopup.document.body.textContent = error.message || 'Could not prepare the 2-up invoice PDF.';
+                            pdfPopup.document.body.textContent = error.message || 'Could not prepare the invoice PDF.';
                         }
-                        notificationService.error(error.message || 'Could not prepare the 2-up invoice PDF.');
+                        notificationService.error(error.message || 'Could not prepare the invoice PDF.');
                     } finally {
                         printInProgress = false;
                         is2UpMode = false;
@@ -2461,8 +2467,11 @@ export const renderInvoiceDetail = async ({ id }) => {
                 };
                 window.addEventListener('afterprint', finish, { once: true });
                 try {
+                    liveSettings = await preparePrintSettings(invoice, await settingsService.getInvoiceSettings({ refresh: true }));
+                    refreshBody();
                     const printableImages = Array.from(document.querySelectorAll('#invoice-doc-container img'));
                     await Promise.all(printableImages.map(function(image) {
+                        if (image.classList && image.classList.contains('invoice-company-logo')) return decodeLogo(image);
                         if (image.complete && image.naturalWidth > 0) {
                             return typeof image.decode === 'function' ? image.decode().catch(function() { return undefined; }) : Promise.resolve();
                         }
@@ -2503,7 +2512,7 @@ export const renderInvoiceDetail = async ({ id }) => {
                     window.removeEventListener('afterprint', finish);
                     refreshBody();
                     console.error('Could not open print dialog.', error);
-                    notificationService.error('Could not open the print dialog. Try allowing pop-ups/printing for this site.');
+                    notificationService.error(error.message || 'Could not open the print dialog. Try allowing pop-ups/printing for this site.');
                 }
             };
 

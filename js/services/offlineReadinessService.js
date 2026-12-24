@@ -1,3 +1,4 @@
+import { invoiceSettingsCacheKey } from './settingsService.js';
 import { getCachedRowsInfo } from "../core/firestoreRead.js";
 import { openOfflineDexieDatabase } from "./offlineDexieDb.js";
 import { offlineQueueService } from "./offlineQueueService.js";
@@ -103,7 +104,7 @@ export const offlineReadinessService = {
         const products = getCachedRowsInfo('products:all');
         const categories = getCachedRowsInfo('categories:all');
         const customers = getCachedRowsInfo('customers:all');
-        const settings = getCachedRowsInfo('settings:invoice_config');
+        const settings = getCachedRowsInfo(invoiceSettingsCacheKey());
         const [orders, invoices, queueSummary, conflicts, serviceWorker] = await Promise.all([
             getSessionCacheInfo('orders'),
             getSessionCacheInfo('invoices'),
