@@ -168,6 +168,8 @@ export const renderDashboard = async (params, routeContext) => {
     layoutView.updateTitle(t("sidebar_orders"));
 
     const container = document.getElementById('page-container');
+    const confirmedPrintOrderId = window.confirmedPrintOrderId;
+    delete window.confirmedPrintOrderId;
     if (isWorkingOrdersPilot(window)) {
         return renderWorkingOrders(container, function workingRouteIsCurrent() {
             return isNavigationStillCurrent(navigationId, expectedRoute);
@@ -339,7 +341,10 @@ export const renderDashboard = async (params, routeContext) => {
     }
 
     var initialMeta = initialDashboardResult && initialDashboardResult.meta || {};
-    var shouldRunBackgroundRefresh = initialMeta.shouldRefresh === true;
+    // Confirmation already patched the loaded order. Keep normal refreshes on other visits.
+    const returningFromPrint = confirmedPrintOrderId && hasCachedDashboard &&
+        cachedDashboard.orders.some(order => order.id === confirmedPrintOrderId && order.isPrinted);
+    var shouldRunBackgroundRefresh = !returningFromPrint && initialMeta.shouldRefresh === true;
     var displayedDashboardRevision = initialMeta.revision;
     const orders = initialDashboardResult && initialDashboardResult.orders ? initialDashboardResult.orders : [];
     const loadedReturnOrders = initialDashboardResult && initialDashboardResult.returnOrders ? initialDashboardResult.returnOrders : [];

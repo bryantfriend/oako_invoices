@@ -926,39 +926,15 @@ export const renderInvoiceDetail = async ({ id }) => {
     const isCurrentInvoiceRoute = () => window.location.hash.slice(1) === invoiceRoutePath;
 
     var printNavigationId = getCurrentNavigationId();
-    var printRecordedHere = false;
-
     function isCurrentPrintView() {
         return isCurrentInvoiceRoute() && isNavigationStillCurrent(printNavigationId, 'invoice-detail');
     }
 
-    function renderBrowserPrintActions() {
-        if (window.desktopApp || !printRecordedHere) return '';
-        var orderId = String(invoice.orderId || '');
-        // Router route parameters are read literally; do not create a second path
-        // or an escaped ID that the existing order detail loader cannot resolve.
-        var linkedOrder = /^[A-Za-z0-9_.~-]+$/.test(orderId) && orderId !== '.' && orderId !== '..';
-        return `<div class="no-print invoice-print-next-actions" role="group" aria-label="${escapeAttribute(t('invoice_print_next_actions'))}" style="display:flex;flex-wrap:wrap;gap:8px;padding:10px 16px;align-items:center">
-            <span>${escapeHtml(t('msg_invoice_printed'))}</span>
-            <button type="button" id="invoice-printed-new-order" class="btn btn-primary btn-sm">${escapeHtml(t('invoice_print_new_order'))}</button>
-            ${linkedOrder ? `<button type="button" id="invoice-printed-view-order" class="btn btn-secondary btn-sm">${escapeHtml(t('invoice_print_view_order'))}</button>` : ''}
-        </div>`;
-    }
-
-    function bindBrowserPrintActions() {
-        var newOrderButton = container.querySelector('#invoice-printed-new-order');
-        var viewOrderButton = container.querySelector('#invoice-printed-view-order');
-        if (newOrderButton) {
-            newOrderButton.addEventListener('click', function openNewOrder() {
-                if (isCurrentPrintView()) router.navigate(ROUTES.CREATE_ORDER);
-            });
-        }
-        if (viewOrderButton) {
-            var linkedOrderId = invoice.orderId;
-            viewOrderButton.addEventListener('click', function openLinkedOrder() {
-                if (isCurrentPrintView()) router.navigate(ROUTES.ORDER_DETAIL.replace(':id', function() { return linkedOrderId; }));
-            });
-        }
+    function returnToOrdersAfterPrint() {
+        if (!isCurrentPrintView()) return;
+        window.confirmedPrintOrderId = invoice.orderId;
+        router.navigate(ROUTES.DASHBOARD);
+        notificationService.success(t('msg_invoice_printed'));
     }
 
     async function confirmBrowserPaperPrint() {
@@ -971,9 +947,7 @@ export const renderInvoiceDetail = async ({ id }) => {
             invoice.printedAt = printResult.invoicePatch && printResult.invoicePatch.printedAt
                 ? printResult.invoicePatch.printedAt
                 : new Date();
-            printRecordedHere = true;
-            refreshBody();
-            notificationService.success(t('msg_invoice_printed'));
+            returnToOrdersAfterPrint();
         } catch (error) {
             if (!isCurrentPrintView()) return;
             console.error('Failed post-print routine', error);
@@ -1912,7 +1886,6 @@ export const renderInvoiceDetail = async ({ id }) => {
                     <button id="btn-print-landscape" class="btn btn-secondary btn-sm" title="2 Invoices stacked on Portrait A4">📄 2-up Portrait</button>
                 </div>
             </div>
-            ${renderBrowserPrintActions()}
             ${renderInvoiceLifecycle()}
             ${getInvoiceWorkflowLockMessage(invoice) ? `<div class="no-print" style="padding: 8px 16px; background: #fffbeb; color: #92400e; border-bottom: 1px solid #fde68a; font-size: 12px; font-weight: 800; text-align: center;">${escapeHtml(getInvoiceWorkflowLockMessage(invoice))}</div>` : ''}
             ${renderConflictReview(openConflict)}
@@ -2161,7 +2134,6 @@ export const renderInvoiceDetail = async ({ id }) => {
             });
 
             // Event Listeners
-            bindBrowserPrintActions();
             document.getElementById('load-invoice-activity')?.addEventListener('click', async event => {
                 if (loadingActivity) return;
                 loadingActivity = true;
@@ -2448,11 +2420,7 @@ export const renderInvoiceDetail = async ({ id }) => {
                         var desktopPopup = reserveInvoicePrintWindow();
                         await showNativeInvoicePrint(desktopPopup, [invoice], liveSettings || {}, {
                             layout: is2UpMode ? 'two-up-portrait' : 'full',
-                            onConfirmed: function desktopPaperConfirmed() {
-                                window.highlightOrderId = invoice.orderId;
-                                router.navigate(ROUTES.DASHBOARD);
-                                notificationService.success(t('msg_invoice_printed'));
-                            }
+                            onConfirmed: returnToOrdersAfterPrint
                         });
                     } catch (error) {
                         notificationService.error(error.message || 'Could not prepare Windows printing.');

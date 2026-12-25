@@ -12,18 +12,13 @@ function buildFixture(options) {
     var calls = { writes: [], renders: 0, toasts: [], paths: [], handlers: {} };
     var sandbox = vm.createContext({
         invoice: invoice,
-        container: { querySelector: function(selector) {
-            if (!sandbox.renderBrowserPrintActions().includes('id="' + selector.slice(1) + '"')) return null;
-            return { addEventListener: function(_, callback) { calls.handlers[selector] = callback; } };
-        } },
         window: { desktopApp: safe.desktop },
         ROUTES: ROUTES,
         router: { navigate: function(path) { calls.paths.push(path); } },
         isCurrentInvoiceRoute: function() { return view.current; },
         isNavigationStillCurrent: function(id, routeName) { return view.navigation === id && routeName === 'invoice-detail'; },
         printNavigationId: 17,
-        printRecordedHere: false,
-        refreshBody: function() { calls.renders++; sandbox.bindBrowserPrintActions(); },
+        refreshBody: function() { calls.renders++; },
         t: String,
         escapeHtml: String,
         escapeAttribute: String,
@@ -42,28 +37,24 @@ function buildFixture(options) {
     return { calls: calls, sandbox: sandbox, invoice: invoice, view: view };
 }
 
-test('browser paper confirmation writes existing print status and stays on the same invoice', async function() {
+test('browser paper confirmation writes existing print status and returns to Orders', async function() {
     var f = buildFixture();
-    assert.equal(f.sandbox.renderBrowserPrintActions(), '');
     await f.sandbox.confirmBrowserPaperPrint();
     assert.equal(f.calls.writes.length, 1);
     assert.equal(f.calls.writes[0].id, 'invoice-1');
     assert.equal(f.calls.writes[0].invoice, f.invoice);
-    assert.equal(f.calls.paths.length, 0);
-    assert.equal(f.calls.renders, 1);
+    assert.deepEqual(f.calls.paths, [ROUTES.DASHBOARD]);
+    assert.equal(f.sandbox.window.confirmedPrintOrderId, f.invoice.orderId);
+    assert.equal(f.calls.renders, 0);
     assert.equal(f.invoice.status, 'approved');
     assert.equal(f.invoice.isPrinted, true);
     assert.equal(f.invoice.printedAt.getTime(), 1000);
-    assert.match(f.sandbox.renderBrowserPrintActions(), /no-print/);
-    f.calls.handlers['#invoice-printed-view-order']();
-    f.calls.handlers['#invoice-printed-new-order']();
-    assert.deepEqual(f.calls.paths, ['/orders/legacy-order.42', '/orders/create']);
+
 });
 
 test('failed print status does not offer follow-up actions or navigate', async function() {
     var f = buildFixture({ markPrinted: async function() { return null; } });
     await f.sandbox.confirmBrowserPaperPrint();
-    assert.equal(f.sandbox.renderBrowserPrintActions(), '');
     assert.equal(f.calls.renders, 0);
     assert.deepEqual(f.calls.paths, []);
 });
@@ -81,25 +72,21 @@ test('late confirmation does not replace or navigate over a newer view', async f
     assert.deepEqual(f.calls.paths, []);
 });
 
-test('expired post-print buttons do not navigate and malformed IDs have no View order action', async function() {
-    var f = buildFixture();
-    await f.sandbox.confirmBrowserPaperPrint();
-    f.view.current = false;
-    f.calls.handlers['#invoice-printed-new-order']();
-    f.calls.handlers['#invoice-printed-view-order']();
-    assert.deepEqual(f.calls.paths, []);
-    for (var orderId of ['', '../create', '.', '..']) {
-        var invalid = buildFixture({ orderId: orderId });
-        await invalid.sandbox.confirmBrowserPaperPrint();
-        assert.ok(invalid.calls.handlers['#invoice-printed-new-order']);
-        assert.equal(invalid.calls.handlers['#invoice-printed-view-order'], undefined);
+test('cached confirmed print skips the Orders background download once', function() {
+    const dashboard = fs.readFileSync(new URL('../js/views/dashboardView.js', import.meta.url), 'utf8');
+    const check = dashboard.slice(dashboard.indexOf('    const returningFromPrint'), dashboard.indexOf('    var displayedDashboardRevision'));
+    for (const id of ['order-1', 'other', undefined]) {
+        const context = { confirmedPrintOrderId: id, hasCachedDashboard: true,
+            cachedDashboard: { orders: [{ id: 'order-1', isPrinted: true }] }, initialMeta: { shouldRefresh: true } };
+        vm.runInNewContext(check, context);
+        assert.equal(context.shouldRunBackgroundRefresh, id !== 'order-1');
     }
+    assert.match(dashboard, /delete window\.confirmedPrintOrderId/);
 });
 
 test('browser modal uses the new handler; device-native print keeps its existing destination', function() {
     var browser = source.slice(source.indexOf('            const handlePrintSuccess'), source.indexOf('            const printWithAfterprint'));
-    var desktop = source.slice(source.indexOf('onConfirmed: function desktopPaperConfirmed()'), source.indexOf('onConfirmed: function desktopPaperConfirmed()') + 320);
     assert.match(browser, /onConfirm: withOvenLoading\(confirmBrowserPaperPrint/);
     assert.doesNotMatch(browser, /ROUTES\.DASHBOARD/);
-    assert.match(desktop, /router\.navigate\(ROUTES\.DASHBOARD\)/);
+    assert.match(source, /onConfirmed: returnToOrdersAfterPrint/);
 });
