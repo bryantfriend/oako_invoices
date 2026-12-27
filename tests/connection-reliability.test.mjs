@@ -149,3 +149,40 @@ test('permission errors explain cloud authorization instead of blaming the inter
     assert.equal(result.mode, 'degraded');
     assert.match(result.reason, /staff sign-in and permissions/);
 });
+
+test('quota pauses queued reads, backs off and resumes after one successful probe', async () => {
+    let now = 1000;
+    const calls = [];
+    const reader = await loadModule('js/core/firestoreServerRead.js', {
+        'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js': {
+            onSnapshot(ref, opts, success, fail) {
+                calls.push({ success, fail });
+                return () => {};
+            }
+        }
+    }, { Date: { now: () => now } });
+    const read = () => reader.readServerSnapshot({}, 1000, () => new Error('timeout'));
+    const quota = { code: 'resource-exhausted' };
+    const first = read();
+    calls[0].fail(quota);
+    await assert.rejects(first, quota);
+    await assert.rejects(read(), {retryAfterMs: 30000});
+    assert.equal(calls.length, 1);
+    now += 30000;
+    const second = read();
+    const waiting = read();
+    assert.equal(calls.length, 2);
+    calls[1].fail(quota);
+    await assert.rejects(second, quota);
+    await assert.rejects(waiting, {retryAfterMs: 60000});
+    now += 60000;
+    const third = read();
+    const queued = read();
+    assert.equal(calls.length, 3);
+    const snapshot = {metadata: {fromCache: false}, docs: []};
+    calls[2].success(snapshot);
+    await third;
+    assert.equal(calls.length, 4);
+    calls[3].success(snapshot);
+    await queued;
+});

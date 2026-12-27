@@ -26,7 +26,7 @@ import { Modal } from "../components/modal.js";
 import { DataTable } from "../components/dataTable.js";
 import { formatCurrency, formatDate } from "../core/formatters.js";
 import { t } from "../core/i18n.js";
-import { readCachedRowsAsync } from "../core/firestoreRead.js";
+import { getCachedRowsInfoAsync, getReferenceOwner, isFreshReference, readCachedRowsAsync } from "../core/firestoreRead.js";
 import { getCurrentNavigationId, isNavigationStillCurrent, ignoreStaleRouteResult } from "../core/routeGuard.js";
 import { runSingleFlight } from "../core/singleFlight.js";
 import { normalizeProductCategory } from "../core/productCategories.js";
@@ -117,9 +117,9 @@ function getCreateOrderSettingsSource(settings) {
     return settings ? 'memory' : 'default';
 }
 
-function loadCatalogDependency(cachedRows, cachedSource, loadCatalog, label) {
-    if (cachedRows.length) {
-        return Promise.resolve({ status: 'fulfilled', value: cachedRows, source: cachedSource });
+function loadCatalogDependency(cachedRows, entry, loadCatalog, label) {
+    if (isFreshReference(entry)) {
+        return Promise.resolve({ status: 'fulfilled', value: cachedRows, source: entry.source });
     }
 
     var liveLoad = loadCatalog().then(function(value) {
@@ -127,7 +127,11 @@ function loadCatalogDependency(cachedRows, cachedSource, loadCatalog, label) {
     }).catch(function(error) {
         return { status: 'rejected', reason: error };
     });
-    return withDependencyTimeout(liveLoad, 13000, label);
+    return withDependencyTimeout(liveLoad, cachedRows.length ? 2000 : 13000, label);
+}
+
+function unavailableCatalog() {
+    return { rows: [], cachedAt: '', source: '' };
 }
 
 async function loadCreateOrderDependenciesOnce() {
@@ -144,15 +148,15 @@ async function loadCreateOrderDependenciesOnce() {
     var warnings = [];
 
     var cachedRows = await Promise.all([
-        readCachedRowsAsync('products:all').catch(function() { return []; }),
-        readCachedRowsAsync('categories:all').catch(function() { return []; }),
-        readCachedRowsAsync('customers:all').catch(function() { return []; }),
+        getCachedRowsInfoAsync('products:all').catch(unavailableCatalog),
+        getCachedRowsInfoAsync('categories:all').catch(unavailableCatalog),
+        getCachedRowsInfoAsync('customers:all').catch(unavailableCatalog),
         readCachedRowsAsync(invoiceSettingsCacheKey()).catch(function() { return []; })
     ]);
 
-    products = normalizeCreateOrderProducts(cachedRows[0]);
-    categories = normalizeCreateOrderCategories(cachedRows[1]);
-    customers = normalizeCreateOrderCustomers(cachedRows[2]);
+    products = normalizeCreateOrderProducts(cachedRows[0].rows);
+    categories = normalizeCreateOrderCategories(cachedRows[1].rows);
+    customers = normalizeCreateOrderCustomers(cachedRows[2].rows);
     invoiceSettings = cachedRows[3] && cachedRows[3][0] ? cachedRows[3][0] : {};
 
     if (products.length) sources.products = 'dexie';
@@ -161,10 +165,14 @@ async function loadCreateOrderDependenciesOnce() {
     if (cachedRows[3] && cachedRows[3][0]) sources.settings = 'firestore-cache';
 
     var liveResults = await Promise.all([
-        loadCatalogDependency(products, sources.products, function() { return productService.getAllProducts(); }, 'products'),
-        loadCatalogDependency(categories, sources.categories, function() { return productService.getAllCategories(); }, 'categories'),
-        customers.length ? Promise.resolve({ status: 'fulfilled', value: customers, source: sources.customers }) : withDependencyTimeout(customerController.loadAllCustomers().then(function(value) { return { status: 'fulfilled', value: value, source: 'firestore-server' }; }).catch(function(error) { return { status: 'rejected', reason: error }; }), 12000, 'customers'),
-        Object.keys(invoiceSettings).length ? Promise.resolve({ status: 'fulfilled', value: invoiceSettings, source: sources.settings }) : Promise.resolve({ status: 'fulfilled', value: {}, source: 'default' })
+        loadCatalogDependency(products, cachedRows[0], function loadProducts() { return productService.getAllProducts(); }, 'products'),
+        loadCatalogDependency(categories, cachedRows[1], function loadCategories() { return productService.getAllCategories(); }, 'categories'),
+        loadCatalogDependency(customers, cachedRows[2], function loadCustomers() { return customerController.loadAllCustomers(); }, 'customers'),
+        withDependencyTimeout(settingsService.getInvoiceSettings({ preferCachedDependencies: true }).then(function loaded(settings) {
+            return { status: 'fulfilled', value: settings, source: getCreateOrderSettingsSource(settings) };
+        }).catch(function failed(error) {
+            return { status: 'rejected', reason: error };
+        }), 2000, 'settings')
     ]);
 
     if (liveResults[0].status === 'fulfilled') {
@@ -191,18 +199,6 @@ async function loadCreateOrderDependenciesOnce() {
     } else {
         warnings.push('settings');
     }
-
-    window.setTimeout(function() {
-        console.info('[CREATE_ORDER] server refresh background=true');
-        Promise.all([
-            runSingleFlight('createOrder:products:refresh', function() { return productService.getAllProducts(); }).catch(function() { return []; }),
-            productService.getAllCategories().catch(function() { return []; }),
-            customerController.loadAllCustomers().catch(function() { return []; }),
-            settingsService.getInvoiceSettings().catch(function() { return {}; })
-        ]).catch(function(error) {
-            console.warn('[CREATE_ORDER] background dependency refresh failed.', error);
-        });
-    }, 0);
 
     return {
         products: products,
@@ -235,8 +231,9 @@ export const renderCreateOrder = async (params, routeContext) => {
     container.innerHTML = renderCreateOrderLoadingShell();
 
     const dependencyStartedAt = Date.now();
-    const dependencyResult = await runSingleFlight('createOrder:dependencies', loadCreateOrderDependenciesOnce);
-    if (!isNavigationStillCurrent(navigationId, expectedRoute)) {
+    const owner = getReferenceOwner();
+    const dependencyResult = await runSingleFlight('createOrder:dependencies:' + owner, loadCreateOrderDependenciesOnce);
+    if (owner !== getReferenceOwner() || !isNavigationStillCurrent(navigationId, expectedRoute)) {
         ignoreStaleRouteResult('create-order-dependencies', expectedRoute, navigationId);
         return;
     }
@@ -283,10 +280,8 @@ export const renderCreateOrder = async (params, routeContext) => {
     };
     const refreshProductCatalog = () => {
         if (!productCatalogLoadPromise) {
-            productCatalogLoadPromise = runSingleFlight('createOrder:products:refresh', function() {
-                return productService.getAllProducts();
-            }).then(function(freshProducts) {
-                if (Array.isArray(freshProducts) && freshProducts.length) {
+            productCatalogLoadPromise = productService.getAllProducts().then(function applyRefreshedProducts(freshProducts) {
+                if (owner === getReferenceOwner() && Array.isArray(freshProducts) && freshProducts.length) {
                     applyProductCatalog(freshProducts);
                 }
                 return products;
@@ -297,9 +292,6 @@ export const renderCreateOrder = async (params, routeContext) => {
         return productCatalogLoadPromise;
     };
     applyProductCatalog(products);
-    if (!products.length) {
-        window.setTimeout(refreshProductCatalog, 0);
-    }
 
     const customerDatalist = customers.map(function(customer) { return `<option value="${escapeHtml(customer.companyName || customer.name)}">`; }).join('');
 
@@ -438,7 +430,11 @@ export const renderCreateOrder = async (params, routeContext) => {
         list.querySelectorAll('.qty-input').forEach(input => {
             input.addEventListener('input', (e) => {
                 const idx = parseInt(e.target.dataset.index);
-                selectedItems[idx].quantity = parseInt(e.target.value, 10) || 1;
+                if (!e.target.validity.valid) return;
+                selectedItems[idx].quantity = e.target.valueAsNumber;
+                if (selectedItems[idx].adjustedQuantity !== undefined) {
+                    selectedItems[idx].adjustedQuantity = selectedItems[idx].quantity;
+                }
                 selectedItems[idx] = normalizeOrderItemPricing(selectedItems[idx]);
                 console.info('[PRICING] totals recalculated');
                 updateTotal();
@@ -1083,10 +1079,9 @@ export const renderCreateOrder = async (params, routeContext) => {
 
         const hint = document.getElementById('auto-fill-hint');
         if (hint) hint.textContent = 'Looking for this customer\u2019s usual basket...';
-        const [lastItems, historyOrders] = await Promise.all([
-            createOrderController.getLastOrderItems(val),
-            createOrderController.getCustomerOrderHistory(val, 8)
-        ]);
+        const historyOrders = await createOrderController.getCustomerOrderHistory(val, 8);
+        if (!customerInput.isConnected || customerInput.value !== val || owner !== getReferenceOwner()) return;
+        const lastItems = historyOrders.length ? historyOrders[0].items : null;
         renderCustomerPriceHistoryPanel(val, historyOrders);
         if (lastItems && lastItems.length > 0) {
             renderSmartBasketPanel(val, lastItems);
@@ -1247,8 +1242,10 @@ export const renderCreateOrder = async (params, routeContext) => {
                     const newName = data.companyName || data.name;
                     document.getElementById('customerName').value = newName;
 
-                    // Optionally refresh datalist if needed for future searches,
-                    // but for this flow specifically we just want to select it.
+                    customers = await customerController.loadAllCustomers();
+                    const entry = document.createElement('option');
+                    entry.value = newName;
+                    document.getElementById('workflow-customers').appendChild(entry);
                     notificationService.success(t('msg_selected') + newName);
                 }
                 return success;

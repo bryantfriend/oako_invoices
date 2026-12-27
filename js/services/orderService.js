@@ -1,3 +1,4 @@
+import { readOrderProjection, readOrdersOnDate } from './orderProjectionService.js';
 import { orderLiveQueryService } from './orderLiveQueryService.js';
 import { queueWorkflowEffect } from './workflowEffectsService.js';
 import { auth, db } from "../core/firebase.js";
@@ -243,6 +244,22 @@ export const orderService = {
                 } finally {
                     unsubscribeQueue();
                 }
+            }
+            if (safeOptions.scope) {
+                var owner = getCurrentUserId();
+                var result = safeOptions.scope === 'day'
+                    ? await readOrdersOnDate(owner, safeOptions.date)
+                    : await readOrderProjection(owner, safeOptions.scope, safeOptions);
+                var queued = await offlineQueueService.getLocalEntitySnapshots('order', owner);
+                if (!owner || owner !== getCurrentUserId()) {
+                    throw orderReadError('unauthenticated', 'Staff account changed while loading orders.');
+                }
+                var serverRows = mergeLegacyArchivedOrders(result.rows, result.legacy);
+                var merged = mergeLocalOrders(serverRows, queued);
+                if (typeof safeOptions.onReadSource === 'function') {
+                    safeOptions.onReadSource(result.source, result.date, result.stats);
+                }
+                return merged.sort(function newest(a, b) { return getMillis(b.createdAt) - getMillis(a.createdAt); });
             }
             var currentSource = 'cache';
             var archiveSource = 'cache';

@@ -90,9 +90,9 @@ export const offlineCacheService = {
         }
 
         var results = await Promise.allSettled([
-            customerService.getAllCustomers(),
-            productService.getAllProducts(),
-            productService.getAllCategories(),
+            customerService.getAllCustomers({ forceRefresh: true }),
+            productService.getAllProducts({ forceRefresh: true }),
+            productService.getAllCategories({ forceRefresh: true }),
             dashboardController.refreshDashboard({ source: 'offline-cache-manager' }),
             invoiceController.refreshInvoiceList({ source: 'offline-cache-manager' })
         ]);

@@ -107,7 +107,10 @@ test('cold Firestore cache misses query the server instead of becoming empty res
     var reads = 0;
     var snapshot = { browserOnline: true, mode: 'offline', checkedAt: '' };
     var row = { id: 'customer', companyName: 'Saved customer' };
+    var auth = { currentUser: null };
     var module = await loadModule('js/core/firestoreRead.js', {
+        firebase: { auth: auth },
+        store: { store: { getState: function getState() { return { isAdmin: true, currentUser: auth.currentUser }; } } },
         'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js': {
             getDocsFromCache: async function() { return { docs: [] }; },
         },
@@ -115,6 +118,9 @@ test('cold Firestore cache misses query the server instead of becoming empty res
         connectionStateService: { connectionStateService: { getSnapshot: function() { return snapshot; }, markSuccessfulFirestoreRead: function() {} } },
         offlineDexieDb: { openOfflineDexieDatabase: async function() { return {}; } }
     });
+    await assert.rejects(module.getDocsWithCache({}, { cacheKey: 'customers:all' }), { code: 'unauthenticated' });
+    assert.equal(reads, 0);
+    auth.currentUser = { uid: 'fixture-staff' };
     assert.equal((await module.getDocsWithCache({}, { cacheKey: 'customers:all' }))[0].id, row.id);
     assert.equal(reads, 1);
     snapshot = { browserOnline: false, mode: 'offline', checkedAt: '' };

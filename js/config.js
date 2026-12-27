@@ -20,14 +20,13 @@ export function isLiveOrderStreamsTestEnabled(browser) {
 }
 var liveOrderStreamsTestMode = isLiveOrderStreamsTestEnabled(typeof window === 'undefined' ? null : window);
 
-// A direct Invoices launch need not load the Orders dashboard behind the scenes.
+// Web routes load their own history. Desktop retains eager offline preparation.
 export function isStartupOrderHistoryDeferred(browser) {
     if (!browser || browser.desktopApp || !browser.location) return false;
     if (!/^https?:$/.test(browser.location.protocol)) return false;
-    if (browser.location.hash !== '#/invoices') return false;
     var parameters = new URLSearchParams(browser.location.search || '');
     // Keep an explicit way to restore eager behavior on one device.
-    return !parameters.has('liveOrderStreams') && !parameters.has('deferOrderHistory');
+    return !isLiveOrderStreamsTestEnabled(browser) && parameters.get('deferOrderHistory') !== '0';
 }
 
 export const APP_CONFIG = {
@@ -38,8 +37,8 @@ export const APP_CONFIG = {
     ITEM_LIMIT: 50,
     CURRENCY: 'KGS',
     LOCALE: 'ru-KG',
-    VERSION: '2.91',
-    SERVICE_WORKER_VERSION: '2.91',
+    VERSION: '2.92',
+    SERVICE_WORKER_VERSION: '2.92',
     DEXIE_SCHEMA_VERSION: 3,
     OFFLINE_INTENT_QUEUE_ENABLED: true,
     WORKBOX_CACHING_ENABLED: true,

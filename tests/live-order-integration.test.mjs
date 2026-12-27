@@ -193,6 +193,13 @@ async function checkAdminInvoiceStartup(deferStartupHistory) {
             return rows;
         },
         getCurrentUserId: function() { return 'u'; },
+        readOrderProjection: async function(owner, scope) {
+            assert.equal(owner, 'u');
+            assert.equal(scope, 'history');
+            orderReads.push({ collection: 'orders', scoped: false, documents: current.length },
+                { collection: 'orders_archive', scoped: false, documents: archive.length });
+            return { rows: current, legacy: archive, source: 'server' };
+        },
         getInvoiceOrderIds: linked.getInvoiceOrderIds,
         readInvoiceOrderGroups: linked.readInvoiceOrderGroups,
         mergeLegacyArchivedOrders: function(active, legacy) { return active.concat(legacy); },
@@ -237,7 +244,7 @@ async function checkAdminInvoiceStartup(deferStartupHistory) {
         { DEFER_STARTUP_ORDER_HISTORY: deferStartupHistory }
     );
     await timer();
-    assert.equal(tasks.length, deferStartupHistory ? 1 : 2);
+    assert.equal(tasks.length, deferStartupHistory ? 0 : 2);
     await Promise.all(tasks);
     var afterPreload = direct.concat([
         { collection: 'orders', scoped: false, documents: 6236 },
@@ -261,15 +268,16 @@ test('pilot admin Invoices startup skips full order history until explicit navig
     await checkAdminInvoiceStartup(true);
 });
 
-test('startup history is deferred only for the direct browser Invoices route', async function() {
+test('web startup defers history except for explicit eager or live sessions', async function() {
     var config = await import('../js/config.js');
     var expected = [
         ['https:', '', '#/invoices', false, true],
         ['https:', '?deferOrderHistory=0', '#/invoices', false, false],
         ['https:', '?liveOrderStreams=1', '#/invoices', false, false],
         ['https:', '', '#/invoices', true, false],
-        ['https:', '', '#/login', false, false],
-        ['https:', '', '', false, false],
+        ['https:', '', '#/login', false, true],
+        ['https:', '', '', false, true],
+        ['https:', '', '#/orders/create', false, true],
         ['file:', '', '#/invoices', false, false]
     ];
     expected.forEach(function(row) {

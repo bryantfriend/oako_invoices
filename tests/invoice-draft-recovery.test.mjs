@@ -389,3 +389,26 @@ test('Save Order leaves a failed or departed editor without redirecting', async 
     await departed.submit('save');
     assert.deepEqual(departed.navigations, []);
 });
+
+test('quota failure keeps quantity edits local and lets the same saved order retry', async () => {
+    const q = await fixture();
+    q.orders[0].archived = false;
+    q.failRead = Object.assign(new Error('Quota exceeded.'), { code: 'resource-exhausted' });
+    const storage = { value: draft() };
+    const ui = await editor(q, storage);
+    ui.resume();
+    ui.entries.items[0].quantity = 5;
+    await ui.submit('save');
+    assert.equal(storage.value.items[0].quantity, 5);
+    assert.match(ui.errors[0], /stored on this device/);
+    assert.equal(q.writes, 0);
+    assert.ok(ui.form.elements.every(el => !el.disabled));
+    ui.entries.items[0].quantity = 7;
+    ui.form.listeners.input();
+    assert.equal(storage.value.items[0].quantity, 7);
+    q.failRead = null;
+    await ui.submit('save');
+    assert.equal(q.orders.length, 1);
+    assert.equal(q.orders[0].items[0].quantity, 7);
+    assert.equal(q.writes, 1);
+});

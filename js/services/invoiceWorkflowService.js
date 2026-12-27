@@ -46,11 +46,25 @@ async function save(draft, session) {
         selectedPriceMode: 'business',
         items: draft.items.filter(item => Number(item.quantity) > 0).map(priceInvoiceItem)
     });
-    var settings = await settingsService.getInvoiceSettings();
+    // One retry budget for reads and the request-ID-protected create transaction.
+    // Never replay an update, invoice preparation or print.
+    var retried = false;
+    async function attempt(operation) {
+        try {
+            return await operation();
+        } catch (error) {
+            if (retried || !(error.code === 'resource-exhausted' || /^quota exceeded\.?$/i.test(error.message))) throw error;
+            retried = true;
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            if (getWorkflowSession().uid !== session.uid) throw new Error('Account changed while saving.');
+            return operation();
+        }
+    }
+    var settings = await attempt(() => settingsService.getInvoiceSettings({ preferCachedDependencies: true }));
     record.storeId = settings.storeId || settings.companyId || 'KORG';
     var id = draft.orderId;
     if (id) {
-        var existing = await orderService.getOrderById(id);
+        var existing = await attempt(() => orderService.getOrderById(id));
         // A confirmed missing/archived record needs an explicit new-order action.
         // Read failures still throw normally, retaining the identity for a safe retry.
         if (!existing) throw newOrderRequired('The previously saved order no longer exists.');
@@ -61,7 +75,7 @@ async function save(draft, session) {
         ) {
             throw newOrderRequired('The customer or delivery date differs from the saved order.');
         }
-        var invoice = await invoiceService.getInvoiceByOrderId(id);
+        var invoice = await attempt(() => invoiceService.getInvoiceByOrderId(id));
         if (invoice && invoice.archived) throw newOrderRequired('The saved invoice was archived.');
         if (invoice && (invoice.isPrinted || !canEditInvoiceItems(invoice))) {
             // Reprinting is safe only when the paper represents the current entries.
@@ -77,10 +91,11 @@ async function save(draft, session) {
         // Stable IDs survive lost responses and a browser restart, including offline creation.
         id = 'desk-' + draft.requestId;
         queueWorkflowEffect('reward', id, 'ordersCreated');
-        var created = await orderService.createOrder(record, session.uid, {
+        var create = () => orderService.createOrder(record, session.uid, {
             requestId: draft.requestId,
             returnRecord: true,
         });
+        var created = draft.requestId ? await attempt(create) : await create();
         id = created.id;
         if (created.workflowReused) {
             draft.orderId = id;

@@ -1,4 +1,5 @@
 import { orderService } from "../services/orderService.js";
+import { loadRecentCustomerOrders } from "../services/recentOrderHistory.js";
 import { notificationService } from "../core/notificationService.js";
 import { router } from "../router.js";
 import { ROUTES } from "../core/constants.js";
@@ -88,7 +89,7 @@ export const createOrderController = {
 
     async getLastOrderItems(customerName) {
         try {
-            const lastOrder = await orderService.getLastOrderByCustomer(customerName);
+            const lastOrder = (await loadRecentCustomerOrders(customerName))[0];
             if (lastOrder && lastOrder.items) {
                 return lastOrder.items;
             }
@@ -101,7 +102,7 @@ export const createOrderController = {
 
     async getCustomerOrderHistory(customerName, limitCount = 8) {
         try {
-            const orders = await orderService.getOrdersByCustomerName(customerName);
+            const orders = await loadRecentCustomerOrders(customerName);
             return (orders || []).slice(0, limitCount);
         } catch (error) {
             console.warn("Could not fetch customer order history", error);

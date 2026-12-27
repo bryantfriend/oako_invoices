@@ -701,6 +701,7 @@ export const invoiceService = {
                 attempts: 2
             }).catch(function(error) {
                 logCollectionError(COLLECTION, error, 'fetch open invoices from');
+                if (error.code === 'resource-exhausted' || error.code === 429) throw error;
                 return [];
             }),
             getDocsWithCache(todayQuery, {
@@ -710,6 +711,7 @@ export const invoiceService = {
                 attempts: 2
             }).catch(function(error) {
                 logCollectionError(COLLECTION, error, 'fetch today invoices from');
+                if (error.code === 'resource-exhausted' || error.code === 429) throw error;
                 return [];
             }),
             getDocsWithCache(recentQuery, {
@@ -719,6 +721,7 @@ export const invoiceService = {
                 attempts: 2
             }).catch(function(error) {
                 logCollectionError(COLLECTION, error, 'fetch recent invoices from');
+                if (error.code === 'resource-exhausted' || error.code === 429) throw error;
                 return [];
             })
         ]);

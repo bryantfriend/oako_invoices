@@ -454,8 +454,8 @@ test('Offline data manager exposes cached datasets and refresh route', function(
     assert.notEqual(sidebarSource.indexOf('Offline Data'), -1);
     assert.notEqual(serviceSource.indexOf('getCachedRowsInfo'), -1);
     assert.notEqual(serviceSource.indexOf('refreshOfflineData'), -1);
-    assert.notEqual(serviceSource.indexOf('customerService.getAllCustomers()'), -1);
-    assert.notEqual(serviceSource.indexOf('productService.getAllProducts()'), -1);
+    assert.notEqual(serviceSource.indexOf('customerService.getAllCustomers({ forceRefresh: true })'), -1);
+    assert.notEqual(serviceSource.indexOf('productService.getAllProducts({ forceRefresh: true })'), -1);
     assert.notEqual(viewSource.indexOf('Refresh Offline Data'), -1);
 });
 
@@ -464,7 +464,7 @@ test('Create Order shows customer price history and favorite products', function
     var createOrderSource = fs.readFileSync('js/views/createOrderView.js', 'utf8');
 
     assert.notEqual(controllerSource.indexOf('getCustomerOrderHistory'), -1);
-    assert.notEqual(controllerSource.indexOf('orderService.getOrdersByCustomerName'), -1);
+    assert.notEqual(controllerSource.indexOf('loadRecentCustomerOrders(customerName)'), -1);
     assert.notEqual(createOrderSource.indexOf('customer-price-history-panel'), -1);
     assert.notEqual(createOrderSource.indexOf('Customer Price History'), -1);
     assert.notEqual(createOrderSource.indexOf('buildCustomerPriceHistory'), -1);

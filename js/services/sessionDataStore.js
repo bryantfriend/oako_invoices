@@ -20,7 +20,7 @@ import { openOfflineDexieDatabase } from "./offlineDexieDb.js";
 import { runSingleFlight } from "../core/singleFlight.js";
 import { readCachedRowsAsync } from "../core/firestoreRead.js";
 
-var SESSION_REFRESH_AGE_MS = 20000;
+var SESSION_REFRESH_AGE_MS = 2 * 60 * 1000;
 var liveObservers = new Set();
 var liveQueueRevision = 0;
 function liveEnabled() { return Boolean(orderLiveQueryService && orderLiveQueryService.canUse()); }
@@ -388,6 +388,9 @@ function assignCollectionData(state, records, extras, readCount, reason) {
 async function readOrderRows(options) {
     var source = 'cache';
     var rows = await orderService.getAllOrders({
+        // Preserve complete report coverage while downloading only changes on refresh.
+        scope: 'history',
+        repair: Boolean(options && options.repair),
         forceRefresh: options && options.forceRefresh === true,
         onReadSource: function(readSource) { source = readSource; }
     });

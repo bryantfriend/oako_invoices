@@ -5,7 +5,7 @@ import { workflowLocalStore } from '../services/workflowLocalStore.js';
 import { createWorkflowId, createEntryTimer, suggestReturnQuantities } from '../core/invoiceProductivity.js';
 import { saveAndPrepareInvoice } from '../services/invoiceWorkflowService.js';
 import { reserveInvoicePrintWindow, showNativeInvoicePrint } from '../services/nativeInvoicePrintService.js';
-import { orderService } from '../services/orderService.js';
+import { loadRecentCustomerOrders } from '../services/recentOrderHistory.js';
 import { notificationService } from '../core/notificationService.js';
 
 export function attachCreateOrderWorkflow(options) {
@@ -118,9 +118,7 @@ export function attachCreateOrderWorkflow(options) {
         if (!started && !hasEntries(current)) return;
         try {
             saveLocalDraft(current);
-            status.textContent = recoveryMessage || (orderId
-                ? 'Order saved. You can retry printing without creating another.'
-                : 'Draft saved on this device.');
+            status.textContent = recoveryMessage || 'Draft saved on this device. Save the order to apply changes.';
         } catch (error) {
             status.textContent = 'Draft recovery unavailable: device storage is full. Keep this page open.';
         }
@@ -223,6 +221,7 @@ export function attachCreateOrderWorkflow(options) {
             return;
         }
         var popup;
+        var draftStored = false;
         try {
             // Reserve from the user's gesture before any asynchronous preparation.
             if (!saveOnly) popup = reserveInvoicePrintWindow();
@@ -234,6 +233,7 @@ export function attachCreateOrderWorkflow(options) {
                 current.orderId = '';
             }
             saveLocalDraft(current);
+            draftStored = true;
             requestId = current.requestId;
             orderId = current.orderId;
             setRecovery('');
@@ -273,9 +273,12 @@ export function attachCreateOrderWorkflow(options) {
                 'Invoice ready in the print window. Confirm the paper there, or reopen printing here.';
         } catch (error) {
             if (error.code === 'invoice-draft-needs-new-order') setRecovery(error.message);
+            var message = draftStored && (error.code === 'resource-exhausted' || /quota exceeded/i.test(error.message))
+                ? 'Cloud quota exceeded. Quantities are stored on this device. Keep editing here and retry the same order later.'
+                : error.message;
             if (popup && !popup.closed && !popup.document.getElementById('job-print')) {
                 popup.document.title = 'Invoice needs attention';
-                popup.document.body.textContent = error.message + ' Return to the editor to continue.';
+                popup.document.body.textContent = message + ' Return to the editor to continue.';
                 var returnButton = popup.document.createElement('button');
                 returnButton.textContent = 'Return to editor';
                 returnButton.style.cssText = 'display:block;margin-top:24px;padding:12px 20px;font:inherit;cursor:pointer';
@@ -286,8 +289,8 @@ export function attachCreateOrderWorkflow(options) {
                 };
                 popup.document.body.append(returnButton);
             }
-            status.textContent = error.message;
-            notificationService.error(error.message);
+            status.textContent = message;
+            notificationService.error(message);
         } finally {
             busy = false;
             Array.from(form.elements).forEach(function (element) {
@@ -301,10 +304,10 @@ export function attachCreateOrderWorkflow(options) {
         try {
             var customerName = form.querySelector('#customerName').value;
             var request = ++historyRequest;
-            var history = await orderService.getOrdersByCustomerName(customerName).catch(function () {
+            var history = await loadRecentCustomerOrders(customerName).catch(function unavailable() {
                 return [];
             });
-            if (!form.isConnected || request !== historyRequest) return;
+            if (!form.isConnected || request !== historyRequest || form.querySelector('#customerName').value !== customerName) return;
             suggestionRows = suggestReturnQuantities(options.getDraft().items, history.slice(0, 12));
             var mount = form.querySelector('#workflow-suggestions');
             mount.replaceChildren();

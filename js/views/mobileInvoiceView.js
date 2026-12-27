@@ -2,7 +2,7 @@ import { withOvenLoading } from '../components/ovenLoading.js';
 import { LoadingSkeleton } from "../components/loadingSkeleton.js";
 import { formatCurrency, formatDate } from "../core/formatters.js";
 import { pinService } from "../services/pinService.js";
-import { productService } from "../services/productService.js";
+import { productService, hasInvoicePrice } from "../services/productService.js";
 import { qrActivityService } from "../services/qrActivityService.js";
 import { qrService } from "../services/qrService.js";
 import { returnsService } from "../services/returnsService.js";
@@ -27,19 +27,20 @@ function buildProductMap(products = []) {
     return products.reduce((map, product) => {
         map[product.id] = product;
         return map;
-    }, {});
+    }, Object.create(null));
 }
 
 function normalizeItems(invoice, productMap) {
-    return (invoice.items || []).map(item => {
+    return (invoice.items || []).map(function normalizeLine(item) {
         const product = productMap[item.productId] || {};
+        var price = hasInvoicePrice(item.price) ? item.price : item.unitPrice;
         return {
             ...item,
-            name: item.name || item.productName || product.displayName || 'Product',
-            category: product.categoryName || product.category || product.categoryId || 'Other',
-            imageUrl: item.imageUrl || product.imageUrl || product.photoUrl || '',
+            name: item.name || item.productName || item.displayName || product.displayName || 'Product',
+            category: item.categoryName || item.category || item.categoryId || product.categoryName || 'Other',
+            imageUrl: item.imageUrl || item.photoUrl || product.imageUrl || '',
             quantity: getQuantity(item),
-            price: Number(item.price) || Number(product.price) || 0
+            price: hasInvoicePrice(price) ? Number(price) : Number(product.price) || 0
         };
     });
 }
@@ -50,7 +51,7 @@ function groupItems(items = []) {
         if (!groups[category]) groups[category] = [];
         groups[category].push(item);
         return groups;
-    }, {});
+    }, Object.create(null));
 }
 
 function getSelectedItems(form) {
@@ -356,21 +357,17 @@ export const renderMobileInvoice = async ({ payload, mode = '' }) => {
 
     let invoice;
     let settings;
-    let products;
     const preferredMode = mode === 'courier' ? 'courier' : (mode === 'customer' ? 'customer' : '');
 
     try {
         const decodedPayload = qrService.decodePayload(payload);
-        [invoice, settings, products] = await Promise.all([
-            qrService.validatePayload(decodedPayload),
-            settingsService.getInvoiceSettings(),
-            productService.getAllProducts()
-        ]);
+        invoice = await qrService.validatePayload(decodedPayload);
+        if (invoice) settings = await settingsService.getInvoiceSettings();
     } catch (error) {
         console.error('QR invoice load failed', error);
     }
 
-    if (!invoice) {
+    if (!invoice || !settings) {
         app.innerHTML = mobileShell(`
             <section class="qr-card" style="text-align: center;">
                 <h1 class="qr-section-title" style="color: #991b1b;">Invoice link expired</h1>
@@ -386,9 +383,8 @@ export const renderMobileInvoice = async ({ payload, mode = '' }) => {
             mode: preferredMode || 'single'
     });
 
-    const productMap = buildProductMap(products);
-    const items = normalizeItems(invoice, productMap);
-    const groupedItems = groupItems(items);
+    let items = [];
+    let groupedItems = {};
     let session = null;
 
     const logAction = (action, extra = {}) => qrActivityService.log(action, {
@@ -435,6 +431,9 @@ export const renderMobileInvoice = async ({ payload, mode = '' }) => {
                 return;
             }
             session = result;
+            const products = await productService.getMissingInvoiceProducts(invoice.items);
+            items = normalizeItems(invoice, buildProductMap(products));
+            groupedItems = groupItems(items);
             await logAction('qr_access_granted', { details: { role: session.role } });
             renderMenu();
         }, "Mobile Updating invoice"));

@@ -6,13 +6,12 @@ import {
     doc,
     updateDoc,
     query,
-    orderBy,
     where,
     limit,
     serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 import { createCollectionTimeoutError, logCollectionError } from "../core/firestoreDiagnostics.js";
-import { getDocsWithCache, readCachedRowsAsync, writeCachedRows } from "../core/firestoreRead.js";
+import { getDocsWithCache, readCachedRowsAsync, getReferenceOwner, patchCachedCustomer } from "../core/firestoreRead.js";
 import { offlineStatusService } from "./offlineStatusService.js";
 
 const COLLECTION = 'customers';
@@ -38,7 +37,7 @@ function filterActiveCustomers(rows) {
 export const customerService = {
     generateCustomerPin,
 
-    async getAllCustomers() {
+    async getAllCustomers(options) {
         if (!offlineStatusService.canAttemptCloudRead()) {
             return filterActiveCustomers(await readCachedRowsAsync('customers:all'));
         }
@@ -49,6 +48,7 @@ export const customerService = {
             let docs = await getDocsWithCache(collection(db, COLLECTION), {
                 collectionName: COLLECTION,
                 cacheKey: 'customers:all',
+                preferServer: Boolean(options && options.forceRefresh),
                 timeoutMs: 45000,
                 attempts: 2
             });
@@ -60,6 +60,7 @@ export const customerService = {
             return filterActiveCustomers(docs);
         } catch (error) {
             logCollectionError(COLLECTION, error);
+            if ((options && options.forceRefresh) || error.code === 'permission-denied' || error.code === 'unauthenticated') throw error;
             const cachedCustomers = filterActiveCustomers(await readCachedRowsAsync('customers:all'));
             if (cachedCustomers.length) {
                 console.warn('Using cached customers after live customer load failed.', error);
@@ -116,6 +117,7 @@ export const customerService = {
 
     async createCustomer(data) {
         try {
+            const owner = getReferenceOwner();
             const payload = {
                 ...data, // name, companyName, phone, email, address, notes
                 pinCode: normalizeCustomerPin(data.pinCode),
@@ -123,6 +125,7 @@ export const customerService = {
                 updatedAt: serverTimestamp()
             };
             const docRef = await addDoc(collection(db, COLLECTION), payload);
+            await patchCachedCustomer(owner, Object.assign({}, data, { id: docRef.id, pinCode: payload.pinCode }));
             return docRef.id;
         } catch (error) {
             console.error("Error creating customer:", error);
@@ -132,22 +135,13 @@ export const customerService = {
 
     async updateCustomer(id, data) {
         try {
+            const owner = getReferenceOwner();
             const docRef = doc(db, COLLECTION, id);
-            await updateDoc(docRef, {
-                ...data,
-                ...(data.pinCode !== undefined ? { pinCode: normalizeCustomerPin(data.pinCode) } : {}),
-                updatedAt: serverTimestamp()
-            });
-            try {
-                const rows = await readCachedRowsAsync('customers:all');
-                const updatedRows = rows.map(function(customer) {
-                    if (customer.id !== id) return customer;
-                    return Object.assign({}, customer, data, { id: id });
-                });
-                writeCachedRows('customers:all', updatedRows);
-            } catch (cacheError) {
-                console.warn('Customer saved, but local cache could not be refreshed.', cacheError);
-            }
+            const patch = Object.assign({}, data);
+            if (patch.pinCode !== undefined) patch.pinCode = normalizeCustomerPin(patch.pinCode);
+            await updateDoc(docRef, Object.assign({}, patch, { updatedAt: serverTimestamp() }));
+            if (patch.archivedAt && patch.archived === true) patch.archivedAt = new Date();
+            await patchCachedCustomer(owner, Object.assign({}, patch, { id: id }));
             return true;
         } catch (error) {
             console.error("Error updating customer:", error);

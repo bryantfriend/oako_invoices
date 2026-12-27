@@ -26,7 +26,7 @@ export const renderProfile = async () => {
     const [profile, badges, orders, invoices, customers, products] = await Promise.all([
         gamificationService.getProfile(),
         Promise.resolve(gamificationService.getBadgeDefinitions()),
-        orderService.getAllOrders().catch(error => {
+        orderService.getAllOrders({ scope: 'history' }).catch(error => {
             console.warn("Could not load profile order stats.", error);
             return [];
         }),
